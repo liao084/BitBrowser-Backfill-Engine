@@ -169,13 +169,9 @@ def load_daily_runtime_config(
         try:
             card_id = int(task.get("card_id"))
         except (TypeError, ValueError) as error:
-            raise ValueError(
-                f"DAILY_TASKS 第 {index} 项缺少有效的 card_id"
-            ) from error
+            raise ValueError(f"DAILY_TASKS 第 {index} 项缺少有效的 card_id") from error
         if card_id <= 0:
-            raise ValueError(
-                f"DAILY_TASKS 第 {index} 项的 card_id 必须大于 0"
-            )
+            raise ValueError(f"DAILY_TASKS 第 {index} 项的 card_id 必须大于 0")
         if task.get("date"):
             _validate_date(str(task["date"]), f"DAILY_TASKS[{index}].date")
         if task.get("target_date_offset_days") is not None:
@@ -183,13 +179,11 @@ def load_daily_runtime_config(
                 task_offset = int(task["target_date_offset_days"])
             except (TypeError, ValueError) as error:
                 raise ValueError(
-                    "DAILY_TASKS 第 "
-                    f"{index} 项的 target_date_offset_days 必须是整数"
+                    f"DAILY_TASKS 第 {index} 项的 target_date_offset_days 必须是整数"
                 ) from error
             if task_offset < 0:
                 raise ValueError(
-                    "DAILY_TASKS 第 "
-                    f"{index} 项的 target_date_offset_days 不能小于 0"
+                    f"DAILY_TASKS 第 {index} 项的 target_date_offset_days 不能小于 0"
                 )
 
     platforms_raw = _load_json_list_env("PLATFORMS")
@@ -211,15 +205,11 @@ def load_daily_runtime_config(
 
     target_date_raw = (os.getenv("TARGET_DATE") or "").strip()
     target_date = (
-        _validate_date(target_date_raw, "TARGET_DATE")
-        if target_date_raw
-        else None
+        _validate_date(target_date_raw, "TARGET_DATE") if target_date_raw else None
     )
     time_type = (os.getenv("TIME_TYPE") or "").strip() or "日"
     if time_type not in TIME_TYPE_INDEX:
-        raise ValueError(
-            "TIME_TYPE 仅支持：" + "、".join(TIME_TYPE_INDEX)
-        )
+        raise ValueError("TIME_TYPE 仅支持：" + "、".join(TIME_TYPE_INDEX))
     task_url = (os.getenv("TASK_URL") or DEFAULT_TASK_URL).strip()
     if not task_url:
         raise ValueError("TASK_URL 不能为空")
@@ -276,12 +266,8 @@ class DailyEngine(BackfillEngine):
         super().__init__(
             bite_id,
             gc_page_url_markers=list(gc_page_url_markers),
-            worker_heartbeat_silence_seconds=(
-                worker_heartbeat_silence_seconds
-            ),
-            business_heartbeat_silence_seconds=(
-                business_heartbeat_silence_seconds
-            ),
+            worker_heartbeat_silence_seconds=(worker_heartbeat_silence_seconds),
+            business_heartbeat_silence_seconds=(business_heartbeat_silence_seconds),
         )
         if worker_count <= 0:
             raise ValueError("worker_count 必须大于 0")
@@ -290,9 +276,7 @@ class DailyEngine(BackfillEngine):
         if target_date_offset_days < 0:
             raise ValueError("target_date_offset_days 不能小于 0")
         if time_type not in TIME_TYPE_INDEX:
-            raise ValueError(
-                "time_type 仅支持：" + "、".join(TIME_TYPE_INDEX)
-            )
+            raise ValueError("time_type 仅支持：" + "、".join(TIME_TYPE_INDEX))
 
         self.worker_count = worker_count
         self.max_attempts = max_attempts
@@ -325,9 +309,9 @@ class DailyEngine(BackfillEngine):
                         self.target_date_offset_days,
                     )
                 )
-                task_date = (
-                    date.today() - timedelta(days=task_offset)
-                ).strftime("%Y-%m-%d")
+                task_date = (date.today() - timedelta(days=task_offset)).strftime(
+                    "%Y-%m-%d"
+                )
             task_id = f"card-{card_id}_{task_date}"
             if task_id in seen_task_ids:
                 logger.warning(f"检测到重复每日任务 {task_id}，已跳过。")
@@ -381,9 +365,7 @@ class DailyEngine(BackfillEngine):
             )
 
             if self.time_type != "日":
-                dimension_buttons = page.locator(
-                    "span.el-radio-button__inner:visible"
-                )
+                dimension_buttons = page.locator("span.el-radio-button__inner:visible")
                 dimension_count = await dimension_buttons.count()
                 if dimension_count != len(TIME_TYPE_INDEX):
                     raise RuntimeError(
@@ -392,12 +374,11 @@ class DailyEngine(BackfillEngine):
                     )
 
                 logger.info(
-                    f"Worker-页面-{index + 1} 正在切换时间维度为"
-                    f"【{self.time_type}】。"
+                    f"Worker-页面-{index + 1} 正在切换时间维度为【{self.time_type}】。"
                 )
-                await dimension_buttons.nth(
-                    TIME_TYPE_INDEX[self.time_type]
-                ).click(timeout=15000)
+                await dimension_buttons.nth(TIME_TYPE_INDEX[self.time_type]).click(
+                    timeout=15000
+                )
                 await ready_card.click(trial=True, timeout=90000)
                 logger.info(
                     f"✓ Worker-页面-{index + 1} 已切换到"
@@ -492,9 +473,7 @@ class DailyEngine(BackfillEngine):
                 fatal_reason = self._fatal_page_error_reason(error)
                 if fatal_reason:
                     fatal_error = True
-                    logger.error(
-                        f"Worker-{worker_id} 因{fatal_reason}停止领取新任务。"
-                    )
+                    logger.error(f"Worker-{worker_id} 因{fatal_reason}停止领取新任务。")
                 else:
                     logger.error(
                         f"Worker-{worker_id} 执行任务时发生未分类异常，"
@@ -543,9 +522,7 @@ class DailyEngine(BackfillEngine):
             f"{len(worker_pages)} 个 Worker，每个任务最多 {self.max_attempts} 次。"
         )
         worker_tasks = [
-            asyncio.create_task(
-                self._daily_worker(page, task_queue, ledger, index)
-            )
+            asyncio.create_task(self._daily_worker(page, task_queue, ledger, index))
             for index, page in enumerate(worker_pages)
         ]
         join_task = asyncio.create_task(task_queue.join())
@@ -593,9 +570,7 @@ class DailyEngine(BackfillEngine):
         healthy_count = sum(result is True for result in worker_results)
         for index, result in enumerate(worker_results):
             if isinstance(result, BaseException):
-                logger.error(
-                    f"Worker-页面-{index + 1} 协程异常退出: {result}"
-                )
+                logger.error(f"Worker-页面-{index + 1} 协程异常退出: {result}")
         logger.info(
             f"Daily 持续任务池结束：{healthy_count}/{len(worker_pages)} 个 Worker "
             "保持健康。"
@@ -681,9 +656,7 @@ class DailyEngine(BackfillEngine):
             ):
                 logger.error("tasks_config 必须是非空的 list[dict]。")
                 return False
-            if not platforms or not all(
-                isinstance(item, dict) for item in platforms
-            ):
+            if not platforms or not all(isinstance(item, dict) for item in platforms):
                 logger.error("platforms 必须是非空的 list[dict]。")
                 return False
 
@@ -696,11 +669,11 @@ class DailyEngine(BackfillEngine):
             try:
                 run_status.start()
                 run_status_started = True
-                logger.info(
-                    f"本轮 Daily 运行状态已创建: run_id={run_status.run_id}"
-                )
+                logger.info(f"本轮 Daily 运行状态已创建: run_id={run_status.run_id}")
             except Exception as error:
-                logger.exception(f"无法创建 Daily 运行状态文件，将继续执行任务: {error}")
+                logger.exception(
+                    f"无法创建 Daily 运行状态文件，将继续执行任务: {error}"
+                )
 
             ledger = TaskLedger(runtime_dir / "daily_results.jsonl")
             browser_started = time.perf_counter()
@@ -734,9 +707,7 @@ class DailyEngine(BackfillEngine):
                             platforms,
                         )
                     finally:
-                        timings["auth_precheck"] = (
-                            time.perf_counter() - auth_started
-                        )
+                        timings["auth_precheck"] = time.perf_counter() - auth_started
                     self._log_auth_report(auth_report)
                     if run_status_started:
                         try:
@@ -812,17 +783,11 @@ class DailyEngine(BackfillEngine):
                             ledger,
                         )
 
-                        summary = await ledger.summary(
-                            total_tasks=len(initial_tasks)
-                        )
+                        summary = await ledger.summary(total_tasks=len(initial_tasks))
                         run_succeeded = summary["final_failed"] == 0
                     finally:
-                        timings["task_pool"] = (
-                            time.perf_counter() - task_pool_started
-                        )
-                        await self._stop_error_toast_monitors(
-                            error_toast_monitors
-                        )
+                        timings["task_pool"] = time.perf_counter() - task_pool_started
+                        await self._stop_error_toast_monitors(error_toast_monitors)
             except Exception as error:
                 logger.exception(f"daily-mode 主流程发生异常: {error}")
                 return False
@@ -835,9 +800,7 @@ class DailyEngine(BackfillEngine):
                 )
                 browser_action = "已按 KEEP_BROWSER_AFTER_RUN=false 执行关闭"
             elif browser_opened and run_succeeded:
-                browser_action = (
-                    "已按 KEEP_BROWSER_AFTER_RUN=true 保留浏览器和页面现场"
-                )
+                browser_action = "已按 KEEP_BROWSER_AFTER_RUN=true 保留浏览器和页面现场"
 
             timings["total"] = time.perf_counter() - total_started
             if summary is not None and auth_report is not None:
@@ -859,9 +822,7 @@ class DailyEngine(BackfillEngine):
                 try:
                     run_status.finish()
                 except Exception as error:
-                    logger.exception(
-                        f"无法把 Daily 运行状态更新为 finished: {error}"
-                    )
+                    logger.exception(f"无法把 Daily 运行状态更新为 finished: {error}")
 
 
 if __name__ == "__main__":
@@ -885,12 +846,8 @@ if __name__ == "__main__":
         cookie_dir=config.cookie_dir,
         task_url=config.task_url,
         keep_browser_after_run=config.keep_browser_after_run,
-        worker_heartbeat_silence_seconds=(
-            config.worker_heartbeat_silence_seconds
-        ),
-        business_heartbeat_silence_seconds=(
-            config.business_heartbeat_silence_seconds
-        ),
+        worker_heartbeat_silence_seconds=(config.worker_heartbeat_silence_seconds),
+        business_heartbeat_silence_seconds=(config.business_heartbeat_silence_seconds),
     )
     success = asyncio.run(
         engine.run_daily(

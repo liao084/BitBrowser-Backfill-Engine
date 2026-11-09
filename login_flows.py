@@ -211,8 +211,7 @@ async def _clear_cookie_domains_once(
     for domain in sorted(domains):
         if domain in runtime.cleared_cookie_domains:
             logger.info(
-                f"{platform_name} Cookie domain 本轮已经清理，跳过重复操作: "
-                f"{domain}"
+                f"{platform_name} Cookie domain 本轮已经清理，跳过重复操作: {domain}"
             )
             continue
 
@@ -227,6 +226,7 @@ async def _goto_home(page: Page, home_url: str) -> None:
     except PlaywrightTimeoutError:
         logger.warning(f"访问平台主页等待超时，将根据当前 URL 继续判断: {home_url}")
     await page.wait_for_timeout(2000)
+
 
 async def login_with_pkl_cookie(
     runtime: LoginRuntime,
@@ -245,14 +245,14 @@ async def login_with_pkl_cookie(
         is_login_page = _is_login_page(initial_url, platform)
 
         if not is_login_page and not platform.get("cookie_enabled", True):
-            logger.info(
-                f"✓ {platform_name} 当前登录状态正常，最终 URL: {initial_url}"
-            )
+            logger.info(f"✓ {platform_name} 当前登录状态正常，最终 URL: {initial_url}")
             succeeded = True
             return True
 
         if is_login_page:
-            logger.info(f"{platform_name} 已进入登录页面，准备注入 pkl Cookie: {initial_url}")
+            logger.info(
+                f"{platform_name} 已进入登录页面，准备注入 pkl Cookie: {initial_url}"
+            )
         else:
             logger.info(
                 f"{platform_name} 当前未进入登录页，仍将按 pkl Cookie "
@@ -418,9 +418,7 @@ async def login_tmall_supermarket(
         await page.wait_for_timeout(2000)
 
         if success_url_marker in page.url.lower():
-            logger.info(
-                f"✓ {platform_name} 已直接进入目标业务页，最终 URL: {page.url}"
-            )
+            logger.info(f"✓ {platform_name} 已直接进入目标业务页，最终 URL: {page.url}")
             succeeded = True
             return True
 
@@ -431,9 +429,7 @@ async def login_tmall_supermarket(
             await username_input.fill(username, timeout=10000)
             await password_input.fill(password, timeout=10000)
         except Exception as error:
-            raise RuntimeError(
-                f"{platform_name} 登录帐密填写失败"
-            ) from error
+            raise RuntimeError(f"{platform_name} 登录帐密填写失败") from error
 
         login_button = login_frame.get_by_role(
             "button",
@@ -459,9 +455,7 @@ async def login_tmall_supermarket(
         succeeded = True
         return True
     except Exception as error:
-        logger.error(
-            f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}"
-        )
+        logger.error(f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}")
         return False
     finally:
         if succeeded and not page.is_closed():
@@ -529,9 +523,7 @@ async def login_qianniu_workbench(
             await username_input.fill(username, timeout=10000)
             await password_input.fill(password, timeout=10000)
         except Exception as error:
-            raise RuntimeError(
-                f"{platform_name} 登录帐密填写失败"
-            ) from error
+            raise RuntimeError(f"{platform_name} 登录帐密填写失败") from error
 
         login_button = login_frame.get_by_role(
             "button",
@@ -562,7 +554,9 @@ async def login_qianniu_workbench(
                 raise RuntimeError(f"{platform_name} 滑块可拖动距离无效: {distance_x}")
 
             trajectory = generate_drag_trajectory(distance_x)
-            logger.info(f"{platform_name} 检测到登录滑块，开始拖动 {distance_x:.2f} CSS 像素。")
+            logger.info(
+                f"{platform_name} 检测到登录滑块，开始拖动 {distance_x:.2f} CSS 像素。"
+            )
             await page.mouse.move(start_x, start_y)
             await page.mouse.down()
             try:
@@ -587,9 +581,7 @@ async def login_qianniu_workbench(
         succeeded = True
         return True
     except Exception as error:
-        logger.error(
-            f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}"
-        )
+        logger.error(f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}")
         return False
     finally:
         if succeeded and not page.is_closed():
@@ -664,9 +656,7 @@ async def login_dou_shop(
                 await username_input.fill(username, timeout=10000)
                 await password_input.fill(password, timeout=10000)
             except Exception as error:
-                raise RuntimeError(
-                    f"{platform_name} 登录帐密填写失败"
-                ) from error
+                raise RuntimeError(f"{platform_name} 登录帐密填写失败") from error
 
             agreement = page.locator("input.auxo-checkbox-input")
             await agreement.check(timeout=10000)
@@ -702,9 +692,7 @@ async def login_dou_shop(
 
                 await page.wait_for_timeout(500)
             else:
-                raise PlaywrightTimeoutError(
-                    f"等待 {platform_name} 登录结果超过 30 秒"
-                )
+                raise PlaywrightTimeoutError(f"等待 {platform_name} 登录结果超过 30 秒")
 
             if login_success_url_marker not in page.url:
                 logger.info(f"正在选择目标店铺: {shop_name}")
@@ -714,9 +702,7 @@ async def login_dou_shop(
                     timeout=30000,
                 )
                 await page.wait_for_timeout(2000)
-                logger.info(
-                    f"✓ 已选择店铺 [{shop_name}]，当前页面: {page.url}"
-                )
+                logger.info(f"✓ 已选择店铺 [{shop_name}]，当前页面: {page.url}")
             else:
                 logger.info(f"✓ {platform_name} 主动登录完成: {page.url}")
 
@@ -734,9 +720,7 @@ async def login_dou_shop(
         succeeded = True
         return True
     except Exception as error:
-        logger.error(
-            f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}"
-        )
+        logger.error(f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}")
         return False
     finally:
         if succeeded and not page.is_closed():
@@ -810,9 +794,7 @@ async def login_kuaishou_xiaodian(
                 await username_input.fill(username, timeout=10000)
                 await password_input.fill(password, timeout=10000)
             except Exception as error:
-                raise RuntimeError(
-                    f"{platform_name} 登录帐密填写失败"
-                ) from error
+                raise RuntimeError(f"{platform_name} 登录帐密填写失败") from error
 
             login_button = page.get_by_role(
                 "button",
@@ -836,9 +818,7 @@ async def login_kuaishou_xiaodian(
         succeeded = True
         return True
     except Exception as error:
-        logger.error(
-            f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}"
-        )
+        logger.error(f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}")
         return False
     finally:
         if succeeded and not page.is_closed():
@@ -911,9 +891,7 @@ async def login_pdd(
             await username_input.fill(username, timeout=10000)
             await password_input.fill(password, timeout=10000)
         except Exception as error:
-            raise RuntimeError(
-                f"{platform_name} 登录帐密填写失败"
-            ) from error
+            raise RuntimeError(f"{platform_name} 登录帐密填写失败") from error
 
         login_button = page.get_by_role(
             "button",
@@ -941,9 +919,7 @@ async def login_pdd(
         succeeded = True
         return True
     except Exception as error:
-        logger.error(
-            f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}"
-        )
+        logger.error(f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}")
         return False
     finally:
         if succeeded and not page.is_closed():
@@ -1020,9 +996,7 @@ async def login_reduyun(
                 await username_input.fill(username, timeout=10000)
                 await password_input.fill(password, timeout=10000)
             except Exception as error:
-                raise RuntimeError(
-                    f"{platform_name} 登录帐密填写失败"
-                ) from error
+                raise RuntimeError(f"{platform_name} 登录帐密填写失败") from error
 
             login_button = page.get_by_role(
                 "button",
@@ -1043,8 +1017,7 @@ async def login_reduyun(
                 )
             except PlaywrightTimeoutError:
                 logger.info(
-                    f"{platform_name} 未出现店铺选择面板，"
-                    "继续等待登录成功 URL。"
+                    f"{platform_name} 未出现店铺选择面板，继续等待登录成功 URL。"
                 )
             else:
                 target_group = shop_dialog.locator("div.group-item").filter(
@@ -1073,9 +1046,7 @@ async def login_reduyun(
         succeeded = True
         return True
     except Exception as error:
-        logger.error(
-            f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}"
-        )
+        logger.error(f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}")
         return False
     finally:
         if succeeded and not page.is_closed():
@@ -1160,9 +1131,7 @@ async def login_jingzuanke(
             await username_input.fill(username, timeout=10000)
             await password_input.fill(password, timeout=10000)
         except Exception as error:
-            raise RuntimeError(
-                f"{platform_name} 登录帐密填写失败"
-            ) from error
+            raise RuntimeError(f"{platform_name} 登录帐密填写失败") from error
 
         login_button = page.get_by_role(
             "button",
@@ -1179,9 +1148,7 @@ async def login_jingzuanke(
         succeeded = True
         return True
     except Exception as error:
-        logger.error(
-            f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}"
-        )
+        logger.error(f"{platform_name} 主动登录失败，保留当前页面供人工处理: {error}")
         return False
     finally:
         if succeeded and not page.is_closed():

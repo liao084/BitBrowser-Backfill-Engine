@@ -192,24 +192,27 @@ class WeeklyEngine(DailyEngine):
                 raise ValueError("目标周区间必须从周一开始、周日结束，且开始不晚于结束")
 
             primary_drawer = self._primary_drawer(page)
-            start_input = primary_drawer.get_by_role("textbox", name="开始", exact=False)
+            start_input = primary_drawer.get_by_role(
+                "textbox", name="开始", exact=False
+            )
             end_input = primary_drawer.get_by_role("textbox", name="结束", exact=False)
-            for field_name, input_locator in (("开始", start_input), ("结束", end_input)):
+            for field_name, input_locator in (
+                ("开始", start_input),
+                ("结束", end_input),
+            ):
                 count = await self._await_page_operation(
                     input_locator.count(), worker_id, f"查询{field_name}日期输入框数量"
                 )
                 if count != 1:
-                    raise RuntimeError(f"预期找到 1 个{field_name}日期输入框，实际 {count} 个")
+                    raise RuntimeError(
+                        f"预期找到 1 个{field_name}日期输入框，实际 {count} 个"
+                    )
 
             await self._initialize_week_range(start_input, end_input, worker_id)
 
             logger.info("Worker-%s 初始化完成，按先开始、后结束设置目标区间", worker_id)
-            await self._inject_week_date(
-                start_input, start_date, worker_id, "开始"
-            )
-            await self._inject_week_date(
-                end_input, end_date, worker_id, "结束"
-            )
+            await self._inject_week_date(start_input, start_date, worker_id, "开始")
+            await self._inject_week_date(end_input, end_date, worker_id, "结束")
         except Exception:
             logger.exception("Worker-%s 周日期注入失败", worker_id)
             raise

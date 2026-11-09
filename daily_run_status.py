@@ -25,9 +25,7 @@ class DailyRunStatus:
         self.lock_path = self.path.with_name(f"{self.path.name}.lock")
         self.started_at = datetime.now().astimezone()
         self.run_id = (
-            self.started_at.strftime("%Y%m%dT%H%M%S%f")
-            + "-"
-            + uuid4().hex[:8]
+            self.started_at.strftime("%Y%m%dT%H%M%S%f") + "-" + uuid4().hex[:8]
         )
 
     @staticmethod
@@ -74,14 +72,15 @@ class DailyRunStatus:
         return value if isinstance(value, dict) else None
 
     def _write_unlocked(self, state: Mapping[str, Any]) -> None:
-        temporary_path = self.path.with_name(
-            f"{self.path.name}.{self.run_id}.tmp"
+        temporary_path = self.path.with_name(f"{self.path.name}.{self.run_id}.tmp")
+        content = (
+            json.dumps(
+                dict(state),
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
         )
-        content = json.dumps(
-            dict(state),
-            ensure_ascii=False,
-            indent=2,
-        ) + "\n"
         temporary_path.write_text(content, encoding="utf-8")
         os.replace(temporary_path, self.path)
 

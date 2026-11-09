@@ -44,8 +44,7 @@ class BitBrowserManager:
                 logger.info("✓ 比特浏览器已关闭。")
             else:
                 logger.warning(
-                    "比特浏览器关闭接口未返回成功: "
-                    f"{result.get('msg', result)}"
+                    f"比特浏览器关闭接口未返回成功: {result.get('msg', result)}"
                 )
         except Exception as error:
             logger.warning(f"关闭比特浏览器时发生异常: {error}")

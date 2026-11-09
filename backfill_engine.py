@@ -99,8 +99,11 @@ class CdpSessionResult:
     worker_count: int = 0
     queue_completed: bool = False
 
+
 # 配置全局日志（同时输出到控制台和本地文件）
-log_formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+log_formatter = logging.Formatter(
+    "%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
+)
 logger = logging.getLogger("BackfillEngine")
 logger.setLevel(logging.INFO)
 
@@ -123,12 +126,11 @@ runtime_dir = (
 )
 log_path = runtime_dir / os.environ.get("RPA_LOG_FILENAME", "backfill_run.log")
 try:
-    file_handler = logging.FileHandler(log_path, encoding='utf-8')
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setFormatter(log_formatter)
     logger.addHandler(file_handler)
 except Exception as e:
     print(f"无法创建日志文件 {log_path}: {e}")
-
 
 
 class BackfillEngine:
@@ -146,7 +148,7 @@ class BackfillEngine:
         cdp_session_lifetime_hours: float = 3.5,
         max_cdp_rebuilds: int = 5,
     ):
-        self.bt_url = 'http://127.0.0.1:54345'
+        self.bt_url = "http://127.0.0.1:54345"
         self.bite_id = bite_id
         if browser_connector is None:
             if not bite_id:
@@ -181,8 +183,7 @@ class BackfillEngine:
         # 纳入 Context 级 GC 的业务执行页 URL 标记。其他平台只有在使用
         # 相同心跳 DOM 协议时，才可以直接追加到这个元组。
         if not gc_page_url_markers or not all(
-            isinstance(marker, str) and marker.strip()
-            for marker in gc_page_url_markers
+            isinstance(marker, str) and marker.strip() for marker in gc_page_url_markers
         ):
             raise ValueError("gc_page_url_markers 必须是非空字符串列表")
         self.gc_page_url_markers = tuple(
@@ -302,19 +303,14 @@ class BackfillEngine:
                 if page.is_closed():
                     return
                 current_url = page.url
-                url_suffix = (
-                    current_url[-25:] if len(current_url) > 25 else current_url
-                )
+                url_suffix = current_url[-25:] if len(current_url) > 25 else current_url
                 if self._is_slider_page_url(current_url):
-                    logger.info(
-                        f"[Slider] 发现滑块验证网页，开始处理: {url_suffix}"
-                    )
+                    logger.info(f"[Slider] 发现滑块验证网页，开始处理: {url_suffix}")
                     try:
                         solved = await self._solve_slider_page(page)
                     except Exception as error:
                         logger.exception(
-                            f"[Slider] 滑块验证处理异常，仍将交给 GC 监控: "
-                            f"{error}"
+                            f"[Slider] 滑块验证处理异常，仍将交给 GC 监控: {error}"
                         )
                         solved = False
 
@@ -322,8 +318,7 @@ class BackfillEngine:
                         logger.info(f"[Slider] 滑块验证处理完成: {url_suffix}")
                     else:
                         logger.warning(
-                            f"[Slider] 滑块验证未通过，仍将交给 GC 监控: "
-                            f"{url_suffix}"
+                            f"[Slider] 滑块验证未通过，仍将交给 GC 监控: {url_suffix}"
                         )
                     if page.is_closed():
                         return
@@ -331,21 +326,17 @@ class BackfillEngine:
                     # 滑块通过后页面内容会变化，但 URL 仍可能保留原前缀；
                     # 无论验证结果如何，都按业务执行页部署心跳和静默回收。
                     managed_page = True
-                    logger.info(
-                        f"[GC Daemon] 滑块验证网页开始后台监控: {url_suffix}"
-                    )
-                    monitor_task = asyncio.create_task(
-                        self._monitor_and_gc_page(page)
-                    )
+                    logger.info(f"[GC Daemon] 滑块验证网页开始后台监控: {url_suffix}")
+                    monitor_task = asyncio.create_task(self._monitor_and_gc_page(page))
                     self._track_gc_background_task(monitor_task)
                     return
                 if self._is_gc_managed_page_url(current_url):
                     # 确认为受 GC 管理的业务执行页，部署监控协程。
                     managed_page = True
-                    logger.info(f"[GC Daemon] 发现业务执行网页，开始后台监控: {url_suffix}")
-                    monitor_task = asyncio.create_task(
-                        self._monitor_and_gc_page(page)
+                    logger.info(
+                        f"[GC Daemon] 发现业务执行网页，开始后台监控: {url_suffix}"
                     )
+                    monitor_task = asyncio.create_task(self._monitor_and_gc_page(page))
                     self._track_gc_background_task(monitor_task)
                     return
                 await asyncio.sleep(1)
@@ -353,9 +344,7 @@ class BackfillEngine:
             raise
         except Exception as error:
             if page.is_closed():
-                logger.debug(
-                    f"[GC Daemon] 新网页 {url_suffix} 在延迟识别期间已关闭。"
-                )
+                logger.debug(f"[GC Daemon] 新网页 {url_suffix} 在延迟识别期间已关闭。")
                 return
             logger.exception(
                 f"[GC Daemon] 新网页 {url_suffix} 延迟识别发生异常: "
@@ -392,8 +381,7 @@ class BackfillEngine:
         """判断 URL 是否属于应由 Context 级 GC 管理的业务执行页面。"""
         normalized_url = url.lower()
         return any(
-            marker.lower() in normalized_url
-            for marker in self.gc_page_url_markers
+            marker.lower() in normalized_url for marker in self.gc_page_url_markers
         )
 
     def _is_slider_page_url(self, url: str) -> bool:
@@ -401,8 +389,7 @@ class BackfillEngine:
         SLIDER_PAGE_URL_MARKERS = ("mobile.yangkeduo.com",)
         normalized_url = url.lower()
         return any(
-            marker.lower() in normalized_url
-            for marker in SLIDER_PAGE_URL_MARKERS
+            marker.lower() in normalized_url for marker in SLIDER_PAGE_URL_MARKERS
         )
 
     async def _solve_slider_page(self, page: Page) -> bool:
@@ -431,8 +418,7 @@ class BackfillEngine:
             return
 
         logger.warning(
-            f"[GC Daemon] 业务执行网页 {url_suffix} 在{stage}发生异常，"
-            "执行强制关闭。"
+            f"[GC Daemon] 业务执行网页 {url_suffix} 在{stage}发生异常，执行强制关闭。"
         )
         try:
             await asyncio.wait_for(page.close(), timeout=10)
@@ -490,8 +476,7 @@ class BackfillEngine:
             return
 
         logger.warning(
-            f"{reason}发现 {len(remaining_pages)} 个残留业务执行页面，"
-            "开始立即关闭。"
+            f"{reason}发现 {len(remaining_pages)} 个残留业务执行页面，开始立即关闭。"
         )
 
         close_results = await asyncio.gather(
@@ -693,7 +678,7 @@ class BackfillEngine:
         """
         toast_selector = ".el-message__content:has-text('同步成功')"
         url_suffix = page.url[-25:] if len(page.url) > 25 else page.url
-        
+
         while not page.is_closed():
             try:
                 # 保存当前这一个心跳节点，避免连续出现的同类提示让 detached 永远无法成立。
@@ -743,7 +728,9 @@ class BackfillEngine:
                 await toast_handle.wait_for_element_state("hidden", timeout=30000)
             except PlaywrightTimeoutError:
                 if not page.is_closed():
-                    logger.warning(f"[GC Daemon] 业务执行网页 {url_suffix} 当前心跳弹窗节点超过 30 秒仍未隐藏，判定页面状态异常，执行强制关闭。")
+                    logger.warning(
+                        f"[GC Daemon] 业务执行网页 {url_suffix} 当前心跳弹窗节点超过 30 秒仍未隐藏，判定页面状态异常，执行强制关闭。"
+                    )
                     try:
                         await page.close()
                     except Exception as e:
@@ -773,10 +760,12 @@ class BackfillEngine:
                 except Exception:
                     # 页面正常关闭或崩溃时，释放句柄失败不影响GC协程退出。
                     pass
-        
+
         logger.debug(f"[GC Daemon] 网页 {url_suffix} 监控任务结束。")
 
-    def generate_date_chunks(self, start_date_str: str, end_date_str: str, chunk_days: int = 3) -> List[Tuple[str, str]]:
+    def generate_date_chunks(
+        self, start_date_str: str, end_date_str: str, chunk_days: int = 3
+    ) -> List[Tuple[str, str]]:
         """生成任务队列分块，返回日期段列表"""
         fmt = "%Y-%m-%d"
         current_date = datetime.strptime(start_date_str, fmt)
@@ -787,18 +776,16 @@ class BackfillEngine:
             chunk_end = current_date + timedelta(days=chunk_days - 1)
             if chunk_end > end_date:
                 chunk_end = end_date
-            
+
             chunks.append((current_date.strftime(fmt), chunk_end.strftime(fmt)))
             current_date = chunk_end + timedelta(days=1)
-            
+
         logger.info(f"✓ 任务队列生成完毕，共切分为 {len(chunks)} 个任务块")
         return chunks
 
     def _primary_drawer(self, page: Page) -> Locator:
         """一级弹窗：内部包含【启动检测】按钮的 Drawer。"""
-        return page.locator("div.el-drawer.rtl").filter(
-            has=page.locator("#checkbutn")
-        )
+        return page.locator("div.el-drawer.rtl").filter(has=page.locator("#checkbutn"))
 
     def _secondary_drawer(self, page: Page) -> Locator:
         """二级弹窗：内部包含【全店补齐】按钮的 Drawer。"""
@@ -820,9 +807,7 @@ class BackfillEngine:
         timeout_ms: int = 8000,
     ) -> bool:
         """关闭指定容器内唯一的叉号，并等待该容器真正隐藏。"""
-        if not await self._locator_is_visible(
-            container, worker_id, layer_name
-        ):
+        if not await self._locator_is_visible(container, worker_id, layer_name):
             return False
 
         close_button = container.locator("i.el-icon-close")
@@ -980,12 +965,8 @@ class BackfillEngine:
     ) -> Optional[str]:
         """按数仓任务 ID 查询卡片，读取任务名称后打开唯一结果。"""
         id_input = page.locator("input.el-input__inner").nth(0)
-        search_button = page.locator(
-            "button.el-button.el-button--default"
-        ).nth(5)
-        result_card = page.locator(
-            "div.workTool_page_card_test_dataCard"
-        ).nth(0)
+        search_button = page.locator("button.el-button.el-button--default").nth(5)
+        result_card = page.locator("div.workTool_page_card_test_dataCard").nth(0)
         expected_id_marker = result_card.locator(
             f'span.timeInfo[title="任务ID：{task_card_id}"]'
         )
@@ -1026,7 +1007,9 @@ class BackfillEngine:
         await result_card.click(timeout=30000)
         return task_name
 
-    async def inject_dates(self, page: Page, start_date: str, end_date: str, worker_id: str):
+    async def inject_dates(
+        self, page: Page, start_date: str, end_date: str, worker_id: str
+    ):
         """
         日期注入逻辑：通过模拟真实的物理键盘事件，确保触发 Vue 框架的数据双向绑定。
         """
@@ -1036,9 +1019,7 @@ class BackfillEngine:
             start_input = primary_drawer.get_by_role(
                 "textbox", name="开始", exact=False
             )
-            end_input = primary_drawer.get_by_role(
-                "textbox", name="结束", exact=False
-            )
+            end_input = primary_drawer.get_by_role("textbox", name="结束", exact=False)
 
             start_input_count = await self._await_page_operation(
                 start_input.count(),
@@ -1055,17 +1036,17 @@ class BackfillEngine:
                     "一级弹窗内预期各找到 1 个可见的开始/结束日期输入框，"
                     f"实际找到 {start_input_count}/{end_input_count} 个"
                 )
-            
+
             # 填充开始日期并按回车确认
             await start_input.fill(start_date)
             await start_input.press("Enter")
-            await page.wait_for_timeout(200) # 给 UI 一点反应时间
-            
+            await page.wait_for_timeout(200)  # 给 UI 一点反应时间
+
             # 填充结束日期并按回车确认
             await end_input.fill(end_date)
             await end_input.press("Enter")
             await page.wait_for_timeout(200)
-            
+
             # 避免使用直接赋值，以确保 ElementUI 内部的 v-model 能够正确捕捉到数据变更。
         except Exception as e:
             logger.error(f"Worker-{worker_id} 日期注入失败: {e}")
@@ -1107,9 +1088,7 @@ class BackfillEngine:
 
                 # 结果项标题可见后，再给顶部缺失统计文本一个短暂渲染缓冲。
                 await page.wait_for_timeout(1000)
-                for read_attempt, retry_delay_ms in enumerate(
-                    (0, 2000, 4000), start=1
-                ):
+                for read_attempt, retry_delay_ms in enumerate((0, 2000, 4000), start=1):
                     if retry_delay_ms:
                         logger.warning(
                             f"Worker-{worker_id} {phase}统计文本仍为渲染占位符，"
@@ -1158,9 +1137,7 @@ class BackfillEngine:
                 "视为前端渲染异常并重新检测。"
             )
 
-        logger.error(
-            f"Worker-{worker_id} {phase}连续 3 次仍无法获得可信缺失量。"
-        )
+        logger.error(f"Worker-{worker_id} {phase}连续 3 次仍无法获得可信缺失量。")
         return None
 
     async def _read_auto_detection_result(
@@ -1182,9 +1159,7 @@ class BackfillEngine:
 
         await result_title.wait_for(state="visible", timeout=45000)
 
-        for read_attempt, retry_delay_ms in enumerate(
-            (0, 2000, 4000), start=1
-        ):
+        for read_attempt, retry_delay_ms in enumerate((0, 2000, 4000), start=1):
             if retry_delay_ms:
                 logger.info(
                     f"Worker-{worker_id} 自动检测统计文本仍在渲染，"
@@ -1247,17 +1222,14 @@ class BackfillEngine:
     ) -> Optional[int]:
         """完成信号只表示队列遍历结束，最终结果以自动检测缺失量为准。"""
         logger.info(
-            f"Worker-{worker_id} 捕获到数据补齐完成信号，"
-            "等待网页自动检测完成。"
+            f"Worker-{worker_id} 捕获到数据补齐完成信号，等待网页自动检测完成。"
         )
         missing_count = await self._read_auto_detection_result(
             page,
             worker_id,
         )
         if missing_count == 0:
-            logger.info(
-                f"Worker-{worker_id} 自动检测确认无缺失数据，当前任务成功。"
-            )
+            logger.info(f"Worker-{worker_id} 自动检测确认无缺失数据，当前任务成功。")
             return 0
         if missing_count is not None:
             logger.warning(
@@ -1421,9 +1393,7 @@ class BackfillEngine:
         )
 
         if terminal_missing == 0:
-            logger.info(
-                f"Worker-{worker_id} 终态复检确认无缺失数据，当前任务成功。"
-            )
+            logger.info(f"Worker-{worker_id} 终态复检确认无缺失数据，当前任务成功。")
             return 0
         if terminal_missing is not None:
             logger.warning(
@@ -1432,9 +1402,7 @@ class BackfillEngine:
             )
             return terminal_missing
 
-        logger.warning(
-            f"Worker-{worker_id} 终态复检结果不确定，不写入成功结果。"
-        )
+        logger.warning(f"Worker-{worker_id} 终态复检结果不确定，不写入成功结果。")
         return None
 
     def build_tasks(self, tasks_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1488,13 +1456,13 @@ class BackfillEngine:
             f"Worker-{worker_id} 开始处理任务 {task['task_id']} "
             f"（第 {task['attempt']} 次尝试）"
         )
-        
+
         # --- 页面初始化清理 ---
         try:
             logger.info(f"Worker-{worker_id} 执行页面初始化清理...")
             # 1. 按层级清理可能遗留的三级、二级和一级弹窗。
             await self._close_all_task_layers(page, worker_id)
-                
+
             # 2. 按任务 ID 查询并进入唯一匹配的任务卡片。
             task_name = await self._open_task_card_by_id(
                 page,
@@ -1502,7 +1470,7 @@ class BackfillEngine:
             )
             if task_name:
                 task["task_name"] = task_name
-            
+
             # 等待包含启动按钮的一级弹窗真正展开。
             primary_drawer = self._primary_drawer(page)
             await primary_drawer.wait_for(
@@ -1514,7 +1482,7 @@ class BackfillEngine:
                 timeout=self.primary_actionability_timeout_ms,
             )
             logger.info(f"Worker-{worker_id} 初始化完成，已成功进入补采专属弹窗！")
-            
+
             # 不需要记录基准线，依靠锚点即可
         except PageProbeTimeoutError as e:
             logger.warning(
@@ -1527,19 +1495,21 @@ class BackfillEngine:
         except Exception as e:
             fatal_reason = self._fatal_page_error_reason(e)
             if fatal_reason:
-                logger.error(f"Worker-{worker_id} 初始化期间检测到致命页面异常（{fatal_reason}），停止该Worker: {e}")
+                logger.error(
+                    f"Worker-{worker_id} 初始化期间检测到致命页面异常（{fatal_reason}），停止该Worker: {e}"
+                )
                 raise
             logger.error(f"Worker-{worker_id} 任务页面初始化失败: {e}")
             await asyncio.sleep(self.initialization_failure_cooldown_seconds)
             raise TaskPageInitializationError(
                 f"Worker-{worker_id} 任务页面初始化失败"
             ) from e
-            
+
         # execute_task 每次只接收一个日期区块，保留单层循环以复用原业务流程。
         for start_date, end_date in date_chunks:
             task_submitted = False
             logger.info(f"Worker-{worker_id} 开始处理任务: {start_date} 至 {end_date}")
-            
+
             try:
                 # 每轮开始前都恢复到一级弹窗，避免二级容器遮挡启动按钮。
                 await self._restore_primary_state(page, worker_id)
@@ -1564,8 +1534,7 @@ class BackfillEngine:
                     continue
                 if detection_result is None:
                     logger.warning(
-                        f"Worker-{worker_id} 首次检测结果不确定，"
-                        "将进入补齐流程兜底。"
+                        f"Worker-{worker_id} 首次检测结果不确定，将进入补齐流程兜底。"
                     )
 
                 # --- 既然有缺失数据（或探测异常兜底），则走后续补齐流程 ---
@@ -1575,21 +1544,19 @@ class BackfillEngine:
                     state="visible",
                     timeout=30000,
                 )
-                await backfill_btn.click(
-                    timeout=30000
-                )
-                
+                await backfill_btn.click(timeout=30000)
+
                 # --- 二级弹窗处理与全店补齐 ---
                 secondary_drawer = self._secondary_drawer(page)
                 whole_store_btn = secondary_drawer.locator("#loseDays_shop_btn")
-                
+
                 logger.info(f"Worker-{worker_id} 等待二级弹窗渲染 (最多45秒)...")
                 click_success = False
                 try:
                     # 等待内部包含全店补齐按钮的二级 Drawer 展开，不再误命中一级 Drawer。
                     await secondary_drawer.wait_for(state="visible", timeout=45000)
                     logger.info(f"Worker-{worker_id} 二级弹窗已安全渲染！")
-                    
+
                     # 弹窗重试与恢复策略：遭遇 UI 遮挡等异常时，主动关闭抽屉并重新拉起
                     for click_retry in range(3):
                         try:
@@ -1599,53 +1566,67 @@ class BackfillEngine:
                                 timeout=30000,
                             )
                             # 依赖 Playwright 原生拦截检测机制，若有遮挡则主动抛出异常进入恢复流
-                            await whole_store_btn.click(
-                                timeout=30000
+                            await whole_store_btn.click(timeout=30000)
+                            logger.info(
+                                f"Worker-{worker_id} 点击【全店补齐】指令发送成功！"
                             )
-                            logger.info(f"Worker-{worker_id} 点击【全店补齐】指令发送成功！")
                             click_success = True
                             break
                         except Exception as e:
                             if self._fatal_page_error_reason(e):
                                 raise
-                            logger.warning(f"Worker-{worker_id} 第 {click_retry+1} 次点击全店补齐失败(可能遭遇subtree遮挡): {str(e)[:100]}...")
+                            logger.warning(
+                                f"Worker-{worker_id} 第 {click_retry + 1} 次点击全店补齐失败(可能遭遇subtree遮挡): {str(e)[:100]}..."
+                            )
                             if click_retry < 2:
-                                logger.info(f"Worker-{worker_id} 启动恢复流程：关闭二级弹窗并重新打开...")
+                                logger.info(
+                                    f"Worker-{worker_id} 启动恢复流程：关闭二级弹窗并重新打开..."
+                                )
                                 # 1. 精确关闭三级/二级容器，并确认一级按钮可操作。
                                 await self._restore_primary_state(page, worker_id)
-                                
+
                                 # 2. 重新点击一级弹窗的补齐按钮
-                                logger.info(f"Worker-{worker_id} 重新点击一级补齐数据按钮...")
-                                await backfill_btn.click(
-                                    timeout=30000
+                                logger.info(
+                                    f"Worker-{worker_id} 重新点击一级补齐数据按钮..."
                                 )
-                                
+                                await backfill_btn.click(timeout=30000)
+
                                 # 3. 等待二级弹窗重新渲染
                                 await secondary_drawer.wait_for(
                                     state="visible",
                                     timeout=30000,
                                 )
-                        
+
                 except PlaywrightTimeoutError:
-                    logger.error(f"Worker-{worker_id} 二级弹窗打开、按钮点击或恢复流程发生超时。")
+                    logger.error(
+                        f"Worker-{worker_id} 二级弹窗打开、按钮点击或恢复流程发生超时。"
+                    )
                 except Exception as e:
                     if self._fatal_page_error_reason(e):
                         raise
-                    logger.error(f"Worker-{worker_id} 二级弹窗处理阶段发生未知异常: {e}")
+                    logger.error(
+                        f"Worker-{worker_id} 二级弹窗处理阶段发生未知异常: {e}"
+                    )
 
                 if not click_success:
-                    logger.error(f"Worker-{worker_id} 全店补齐未成功提交，当前区间不进入心跳判定。")
+                    logger.error(
+                        f"Worker-{worker_id} 全店补齐未成功提交，当前区间不进入心跳判定。"
+                    )
                     try:
                         await self._restore_primary_state(page, worker_id)
                     except Exception as cleanup_error:
                         if self._fatal_page_error_reason(cleanup_error):
                             raise
-                        logger.warning(f"Worker-{worker_id} 提交失败后清理弹窗异常: {cleanup_error}")
-                    logger.warning(f"Worker-{worker_id} 当前任务 {start_date} 至 {end_date} 记为失败。")
+                        logger.warning(
+                            f"Worker-{worker_id} 提交失败后清理弹窗异常: {cleanup_error}"
+                        )
+                    logger.warning(
+                        f"Worker-{worker_id} 当前任务 {start_date} 至 {end_date} 记为失败。"
+                    )
                     return False
 
                 task_submitted = True
-                
+
                 # 4. 完成弹窗触发自动检测核验；若未捕获，则在心跳静默后执行后端复检。
                 missing_count = await self.wait_for_completion_or_heartbeat(
                     page,
@@ -1660,9 +1641,9 @@ class BackfillEngine:
                     task["detail_missing_categories"] = []
                 else:
                     try:
-                        task["detail_missing_categories"] = (
-                            await self._read_detail_missing_categories(page)
-                        )
+                        task[
+                            "detail_missing_categories"
+                        ] = await self._read_detail_missing_categories(page)
                     except Exception as detail_error:
                         task["detail_missing_categories"] = None
                         logger.warning(
@@ -1671,14 +1652,16 @@ class BackfillEngine:
                         )
                 completed_normally = missing_count == 0
                 if completed_normally:
-                    logger.info(f"Worker-{worker_id} 成功跑完任务: {start_date} 至 {end_date}")
+                    logger.info(
+                        f"Worker-{worker_id} 成功跑完任务: {start_date} 至 {end_date}"
+                    )
                 else:
                     logger.warning(
                         f"Worker-{worker_id} 当前区间终态复检未通过: "
                         f"{start_date} 至 {end_date}"
                     )
                 return completed_normally
-                
+
             except PageProbeTimeoutError as e:
                 current_state = (
                     "已经提交【全店补齐】，但最终结果未知"
@@ -1709,14 +1692,18 @@ class BackfillEngine:
                         "当前页面不再领取新任务。"
                     )
                     raise
-                    
-                logger.error(f"Worker-{worker_id} 在执行 {start_date} 至 {end_date} 期间发生错误: {e}")
+
+                logger.error(
+                    f"Worker-{worker_id} 在执行 {start_date} 至 {end_date} 期间发生错误: {e}"
+                )
                 logger.warning(f"Worker-{worker_id} 当前任务记为失败。")
                 await asyncio.sleep(5)
                 return False
 
         # 无缺失数据时会走到这里，视为任务正常完成。
-        logger.info(f"Worker-{worker_id} 任务 {task['task_id']} 无缺失数据，账本记为成功。")
+        logger.info(
+            f"Worker-{worker_id} 任务 {task['task_id']} 无缺失数据，账本记为成功。"
+        )
         return True
 
     async def worker(
@@ -1729,9 +1716,7 @@ class BackfillEngine:
     ) -> bool:
         """在单次 CDP 生命周期内持续消费顶层共享队列。"""
         worker_id = f"页面-{list_index + 1}"
-        logger.info(
-            f"Worker-{worker_id} 启动持续任务池，绑定页面: {page.url[-25:]}"
-        )
+        logger.info(f"Worker-{worker_id} 启动持续任务池，绑定页面: {page.url[-25:]}")
         consecutive_initialization_failures = 0
 
         while True:
@@ -1848,10 +1833,7 @@ class BackfillEngine:
                 # stop/deadline 先赢时，get 仍可能在 cancel 前恰好完成。
                 get_task.cancel()
                 await asyncio.gather(get_task, return_exceptions=True)
-                if (
-                    not get_task.cancelled()
-                    and get_task.exception() is None
-                ):
+                if not get_task.cancelled() and get_task.exception() is None:
                     unstarted_task = get_task.result()
                     task_queue.put_nowait(unstarted_task)
                     task_queue.task_done()
@@ -1944,9 +1926,7 @@ class BackfillEngine:
             for index, result in enumerate(worker_results):
                 if isinstance(result, BaseException):
                     session_control.request_stop("session_error")
-                    logger.error(
-                        f"Worker-页面-{index + 1} 协程异常退出: {result}"
-                    )
+                    logger.error(f"Worker-页面-{index + 1} 协程异常退出: {result}")
         finally:
             for wait_task in (queue_done, stop_wait, lifetime_task):
                 if not wait_task.done():
@@ -1964,8 +1944,7 @@ class BackfillEngine:
 
         reason = session_control.end_reason or "tasks_completed"
         logger.info(
-            f"CDP 会话任务池结束：reason={reason}，"
-            f"队列保留 {task_queue.qsize()} 项。"
+            f"CDP 会话任务池结束：reason={reason}，队列保留 {task_queue.qsize()} 项。"
         )
         return CdpSessionResult(
             reason=reason,
@@ -2029,12 +2008,8 @@ class BackfillEngine:
                     ledger,
                     session_control,
                 )
-                if (
-                    result.reason == "tasks_completed"
-                    or (
-                        result.queue_completed
-                        and browser.is_connected()
-                    )
+                if result.reason == "tasks_completed" or (
+                    result.queue_completed and browser.is_connected()
                 ):
                     await self._cleanup_remaining_gc_pages(context)
                 final_reason = session_control.end_reason or result.reason
@@ -2326,9 +2301,7 @@ def load_runtime_config() -> BackfillRuntimeConfig:
     load_dotenv(env_path)
     browser_type = (os.getenv("BROWSER_TYPE") or "bitbrowser").strip().lower()
     if browser_type not in {"bitbrowser", "external_cdp"}:
-        raise ValueError(
-            ".env 中的 BROWSER_TYPE 只能是 bitbrowser 或 external_cdp"
-        )
+        raise ValueError(".env 中的 BROWSER_TYPE 只能是 bitbrowser 或 external_cdp")
 
     bite_id = (os.getenv("BITE_ID") or "").strip() or None
     cdp_address = (os.getenv("CDP_ADDRESS") or "").strip() or None
@@ -2340,13 +2313,9 @@ def load_runtime_config() -> BackfillRuntimeConfig:
             legacy_address = (os.getenv("EDGE_CDP_ADDRESS") or "").strip()
             if legacy_address:
                 cdp_address = legacy_address
-                logger.warning(
-                    "EDGE_CDP_ADDRESS 已兼容读取，后续请改用 CDP_ADDRESS"
-                )
+                logger.warning("EDGE_CDP_ADDRESS 已兼容读取，后续请改用 CDP_ADDRESS")
             else:
-                raise ValueError(
-                    "BROWSER_TYPE=external_cdp 时必须配置 CDP_ADDRESS"
-                )
+                raise ValueError("BROWSER_TYPE=external_cdp 时必须配置 CDP_ADDRESS")
         cdp_address = normalize_cdp_address(cdp_address)
 
     tasks_config_raw = _load_json_list_env("TASKS_CONFIG")
@@ -2407,9 +2376,7 @@ if __name__ == "__main__":
         sys.exit(1)
 
     if config.browser_type == "bitbrowser":
-        browser_connector: BrowserConnector = BitBrowserConnector(
-            config.bite_id or ""
-        )
+        browser_connector: BrowserConnector = BitBrowserConnector(config.bite_id or "")
     else:
         browser_connector = ExternalCdpConnector(config.cdp_address or "")
 
@@ -2417,12 +2384,8 @@ if __name__ == "__main__":
         config.bite_id,
         gc_page_url_markers=config.gc_page_url_markers,
         browser_connector=browser_connector,
-        worker_heartbeat_silence_seconds=(
-            config.worker_heartbeat_silence_seconds
-        ),
-        business_heartbeat_silence_seconds=(
-            config.business_heartbeat_silence_seconds
-        ),
+        worker_heartbeat_silence_seconds=(config.worker_heartbeat_silence_seconds),
+        business_heartbeat_silence_seconds=(config.business_heartbeat_silence_seconds),
         max_attempts=config.max_attempts,
         cdp_session_lifetime_hours=config.cdp_session_lifetime_hours,
         max_cdp_rebuilds=config.max_cdp_rebuilds,

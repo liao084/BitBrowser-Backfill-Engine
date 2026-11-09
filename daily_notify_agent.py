@@ -105,9 +105,7 @@ def expected_tasks(client_env: dict[str, str]) -> dict[str, dict[str, int]]:
                 f"DAILY_TASKS 第 {index} 项的 target_date_offset_days 不能小于 0"
             )
 
-        task_date = (date.today() - timedelta(days=offset_days)).strftime(
-            "%Y-%m-%d"
-        )
+        task_date = (date.today() - timedelta(days=offset_days)).strftime("%Y-%m-%d")
         task_id = f"card-{card_id}_{task_date}"
         expected[task_id] = {
             "card_id": card_id,
@@ -181,8 +179,7 @@ def read_run_status(path: Path) -> dict[str, Any] | None:
         "ledger_reset": value.get("ledger_reset") is True,
         "auth_mode": auth_mode,
         "auth_results": {
-            str(name): succeeded is True
-            for name, succeeded in auth_results.items()
+            str(name): succeeded is True for name, succeeded in auth_results.items()
         },
     }
 
@@ -207,8 +204,7 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
     expected = expected_tasks(client_env)
     run_status = read_run_status(client_dir / config["status_file"])
     is_current_run = (
-        run_status is not None
-        and run_status["run_date"] == date.today().isoformat()
+        run_status is not None and run_status["run_date"] == date.today().isoformat()
     )
     # 没有状态文件时兼容尚未升级的 DailyEngine；一旦存在新版状态文件，
     # 只有本日运行且已经 reset 的账本才属于当前批次。
@@ -221,9 +217,7 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
         else {}
     )
     matched = {
-        task_id: record
-        for task_id, record in results.items()
-        if task_id in expected
+        task_id: record for task_id, record in results.items() if task_id in expected
     }
 
     success_count = sum(record.get("success") is True for record in matched.values())
@@ -240,7 +234,9 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
     for task_id, task in expected.items():
         record = matched.get(task_id)
         if record is None:
-            task_status = "未完成" if phase == "finished" and ledger_available else "暂无结果"
+            task_status = (
+                "未完成" if phase == "finished" and ledger_available else "暂无结果"
+            )
             attempt = None
             task_name = None
             missing_count = None
@@ -252,9 +248,7 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
         else:
             attempt = int(record.get("attempt", 0))
             task_status = (
-                "重试中"
-                if attempt < max_attempts and phase != "finished"
-                else "未完成"
+                "重试中" if attempt < max_attempts and phase != "finished" else "未完成"
             )
             task_name = record.get("task_name")
             missing_count = record.get("missing_count")
@@ -312,8 +306,10 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
     if failed_platforms and auth_mode != "AUTH_REQUIRED":
         note = append_note(note, f"登录失效：{'、'.join(failed_platforms)}")
 
-    if status != "完成" and phase != "finished" and not (
-        run_status is not None and not is_current_run
+    if (
+        status != "完成"
+        and phase != "finished"
+        and not (run_status is not None and not is_current_run)
     ):
         log_age = minutes_since_modified(client_dir / config["log_file"])
         if log_age is None:
@@ -333,7 +329,9 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
     }
 
 
-def inspect_client_safe(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | None:
+def inspect_client_safe(
+    env_path: Path, config: dict[str, Any]
+) -> dict[str, Any] | None:
     try:
         return inspect_client(env_path, config)
     except Exception as error:
@@ -555,8 +553,7 @@ def build_card(items: list[dict[str, Any]], title: str) -> dict[str, Any]:
             {
                 "tag": "markdown",
                 "content": (
-                    "当前没有到达 REPORT_READY_TIME 的客户任务，"
-                    "或未发现客户 .env。"
+                    "当前没有到达 REPORT_READY_TIME 的客户任务，或未发现客户 .env。"
                 ),
             }
         )

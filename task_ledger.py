@@ -36,9 +36,7 @@ class TaskLedger:
             "attempt": task["attempt"],
             "success": bool(success),
             "missing_count": task.get("missing_count"),
-            "detail_missing_categories": task.get(
-                "detail_missing_categories"
-            ),
+            "detail_missing_categories": task.get("detail_missing_categories"),
         }
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
 
@@ -93,9 +91,7 @@ class TaskLedger:
         first_success = sum(
             record.get("success") is True for record in first_results.values()
         )
-        retry_success = sum(
-            record.get("success") is True for record in retry_records
-        )
+        retry_success = sum(record.get("success") is True for record in retry_records)
         final_success = sum(
             record.get("success") is True for record in latest_results.values()
         )
@@ -103,8 +99,7 @@ class TaskLedger:
         for attempt in sorted(results_by_attempt):
             attempt_results = results_by_attempt[attempt]
             success_count = sum(
-                record.get("success") is True
-                for record in attempt_results.values()
+                record.get("success") is True for record in attempt_results.values()
             )
             attempt_stats.append(
                 {

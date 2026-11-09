@@ -52,12 +52,7 @@ else:
 
 def find_launcher_config() -> Path:
     """从 Launcher 同目录下的 backfill/_release 读取正式配置。"""
-    config_path = (
-        runtime_dir
-        / "backfill"
-        / "_release"
-        / CONFIG_FILENAME
-    ).resolve()
+    config_path = (runtime_dir / "backfill" / "_release" / CONFIG_FILENAME).resolve()
     if config_path.is_file():
         return config_path
     raise FileNotFoundError(
@@ -106,19 +101,15 @@ def build_env_content(values: dict[str, Any]) -> str:
             f"GC_PAGE_URL_MARKERS={json_env_value(values['markers'])}",
             f"CUSTOMER_NAME={json_env_value(values['customer_name'])}",
             "",
-            "TASKS_CONFIG='"
-            + json_env_value(values["tasks"], indent=4)
-            + "'",
+            "TASKS_CONFIG='" + json_env_value(values["tasks"], indent=4) + "'",
             "",
-            "WORKER_HEARTBEAT_SILENCE_SECONDS="
-            f"{values['worker_heartbeat_seconds']}",
+            f"WORKER_HEARTBEAT_SILENCE_SECONDS={values['worker_heartbeat_seconds']}",
             "BUSINESS_HEARTBEAT_SILENCE_SECONDS="
             f"{values['business_heartbeat_seconds']}",
             f"MAX_ATTEMPTS={values['max_attempts']}",
             "BACKFILL_CDP_SESSION_LIFETIME_HOURS="
             f"{values['cdp_session_lifetime_hours']:g}",
-            "BACKFILL_MAX_CDP_REBUILDS="
-            f"{values['max_cdp_rebuilds']}",
+            f"BACKFILL_MAX_CDP_REBUILDS={values['max_cdp_rebuilds']}",
             "",
         ]
     )
@@ -213,16 +204,12 @@ class BackfillLauncherWindow(QMainWindow):
 
         self.customer_combo = QComboBox()
         self.customer_combo.setEditable(True)
-        self.customer_combo.currentIndexChanged.connect(
-            self._on_customer_changed
-        )
+        self.customer_combo.currentIndexChanged.connect(self._on_customer_changed)
 
         self.browser_type_combo = QComboBox()
         self.browser_type_combo.addItem("BitBrowser", "bitbrowser")
         self.browser_type_combo.addItem("外部 Chromium（CDP）", "external_cdp")
-        self.browser_type_combo.currentIndexChanged.connect(
-            self._update_browser_fields
-        )
+        self.browser_type_combo.currentIndexChanged.connect(self._update_browser_fields)
 
         self.bite_id_edit = QLineEdit()
         self.cdp_address_edit = QLineEdit()
@@ -292,9 +279,7 @@ class BackfillLauncherWindow(QMainWindow):
             layout.addWidget(checkbox)
 
         self.custom_markers_edit = QLineEdit()
-        self.custom_markers_edit.setPlaceholderText(
-            "多个标识用英文逗号分隔"
-        )
+        self.custom_markers_edit.setPlaceholderText("多个标识用英文逗号分隔")
         layout.addStretch()
         layout.addWidget(QLabel("其他 URL 标识"))
         layout.addWidget(self.custom_markers_edit)
@@ -361,12 +346,8 @@ class BackfillLauncherWindow(QMainWindow):
         self.task_table.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeToContents
         )
-        self.task_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.Stretch
-        )
-        self.task_table.horizontalHeader().setSectionResizeMode(
-            2, QHeaderView.Stretch
-        )
+        self.task_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.task_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.task_table.horizontalHeader().setSectionResizeMode(
             3, QHeaderView.ResizeToContents
         )
@@ -428,15 +409,11 @@ class BackfillLauncherWindow(QMainWindow):
         self.business_heartbeat_spin.setValue(
             int(defaults.get("business_heartbeat_seconds", 180))
         )
-        self.max_attempts_spin.setValue(
-            int(defaults.get("max_attempts", 5))
-        )
+        self.max_attempts_spin.setValue(int(defaults.get("max_attempts", 5)))
         self.cdp_session_lifetime_spin.setValue(
             float(defaults.get("cdp_session_lifetime_hours", 3.5))
         )
-        self.max_cdp_rebuilds_spin.setValue(
-            int(defaults.get("max_cdp_rebuilds", 5))
-        )
+        self.max_cdp_rebuilds_spin.setValue(int(defaults.get("max_cdp_rebuilds", 5)))
 
         # 新建任务默认补采最新完整日期；加载已有任务时会由任务值覆盖。
         self.start_date_edit.setDate(QDate.currentDate().addDays(-1))
@@ -451,9 +428,7 @@ class BackfillLauncherWindow(QMainWindow):
             return
         self.bite_id_edit.setText(str(customer.get("bite_id", "")))
 
-        default_platforms = {
-            str(name) for name in customer.get("platforms", [])
-        }
+        default_platforms = {str(name) for name in customer.get("platforms", [])}
         for name, checkbox in self.platform_checks.items():
             checkbox.setChecked(name in default_platforms)
 
@@ -534,10 +509,7 @@ class BackfillLauncherWindow(QMainWindow):
         }
 
     def _all_tasks(self) -> list[dict[str, Any]]:
-        return [
-            self._task_at_row(row)
-            for row in range(self.task_table.rowCount())
-        ]
+        return [self._task_at_row(row) for row in range(self.task_table.rowCount())]
 
     def _append_task_row(self, task: dict[str, Any]) -> None:
         row = self.task_table.rowCount()
@@ -615,9 +587,7 @@ class BackfillLauncherWindow(QMainWindow):
 
     def _load_task_into_editor(self, task: dict[str, Any]) -> None:
         self.card_spin.setValue(int(task["card"]))
-        self.start_date_edit.setDate(
-            QDate.fromString(str(task["start"]), "yyyy-MM-dd")
-        )
+        self.start_date_edit.setDate(QDate.fromString(str(task["start"]), "yyyy-MM-dd"))
         end_date = QDate.fromString(str(task["end"]), "yyyy-MM-dd")
         is_latest = end_date == QDate.currentDate().addDays(-1)
         self.latest_date_check.setChecked(is_latest)
@@ -675,9 +645,7 @@ class BackfillLauncherWindow(QMainWindow):
             "worker_heartbeat_seconds": self.worker_heartbeat_spin.value(),
             "business_heartbeat_seconds": self.business_heartbeat_spin.value(),
             "max_attempts": self.max_attempts_spin.value(),
-            "cdp_session_lifetime_hours": (
-                self.cdp_session_lifetime_spin.value()
-            ),
+            "cdp_session_lifetime_hours": (self.cdp_session_lifetime_spin.value()),
             "max_cdp_rebuilds": self.max_cdp_rebuilds_spin.value(),
         }
 
@@ -713,14 +681,9 @@ class BackfillLauncherWindow(QMainWindow):
             self.business_heartbeat_spin.setValue(
                 int(values.get("BUSINESS_HEARTBEAT_SILENCE_SECONDS") or 180)
             )
-            self.max_attempts_spin.setValue(
-                int(values.get("MAX_ATTEMPTS") or 5)
-            )
+            self.max_attempts_spin.setValue(int(values.get("MAX_ATTEMPTS") or 5))
             self.cdp_session_lifetime_spin.setValue(
-                float(
-                    values.get("BACKFILL_CDP_SESSION_LIFETIME_HOURS")
-                    or 3.5
-                )
+                float(values.get("BACKFILL_CDP_SESSION_LIFETIME_HOURS") or 3.5)
             )
             self.max_cdp_rebuilds_spin.setValue(
                 int(values.get("BACKFILL_MAX_CDP_REBUILDS") or 5)
@@ -729,9 +692,7 @@ class BackfillLauncherWindow(QMainWindow):
             markers = json.loads(str(values.get("GC_PAGE_URL_MARKERS") or "[]"))
             known_markers: set[str] = set()
             for platform in self.platforms:
-                platform_markers = {
-                    str(marker) for marker in platform["markers"]
-                }
+                platform_markers = {str(marker) for marker in platform["markers"]}
                 selected = bool(platform_markers) and platform_markers.issubset(
                     set(markers)
                 )
@@ -766,9 +727,7 @@ class BackfillLauncherWindow(QMainWindow):
 
             engine_updated = False
             if source_engine.is_file() and not running:
-                temporary_engine = target_engine.with_name(
-                    f"{target_engine.name}.tmp"
-                )
+                temporary_engine = target_engine.with_name(f"{target_engine.name}.tmp")
                 shutil.copy2(source_engine, temporary_engine)
                 os.replace(temporary_engine, target_engine)
                 engine_updated = True
@@ -779,9 +738,7 @@ class BackfillLauncherWindow(QMainWindow):
                 elif engine_updated:
                     detail = "配置已保存，并已同步 _release 中的最新 EXE。"
                 else:
-                    detail = (
-                        f"配置已保存；未找到 {source_engine}，未执行 EXE 复制。"
-                    )
+                    detail = f"配置已保存；未找到 {source_engine}，未执行 EXE 复制。"
                 self.status_label.setText(detail)
                 QMessageBox.information(self, "保存成功", f"{detail}\n\n{env_path}")
                 self._load_customer_choices()

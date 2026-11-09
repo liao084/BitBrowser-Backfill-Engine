@@ -96,9 +96,7 @@ def _validate_rendered_size(
 
     width, height = map(float, rendered_size)
     if not all(math.isfinite(value) and value > 0 for value in (width, height)):
-        raise ValueError(
-            f"{image_name} 渲染尺寸必须是正的有限数值: {rendered_size}"
-        )
+        raise ValueError(f"{image_name} 渲染尺寸必须是正的有限数值: {rendered_size}")
     return width, height
 
 
@@ -229,13 +227,9 @@ def calculate_slider_match(
 
     background_width, background_height = background_original_size
     if not 0 <= matched_center_x <= background_width:
-        raise ValueError(
-            f"OpenCV target_x 超出背景图片范围: {matched_center_x}"
-        )
+        raise ValueError(f"OpenCV target_x 超出背景图片范围: {matched_center_x}")
     if not 0 <= matched_center_y <= background_height:
-        raise ValueError(
-            f"OpenCV target_y 超出背景图片范围: {matched_center_y}"
-        )
+        raise ValueError(f"OpenCV target_y 超出背景图片范围: {matched_center_y}")
 
     target_center_source_x = target_original_size[0] / 2
     target_center_css_x = target_center_source_x * target_scale_x
@@ -383,26 +377,16 @@ def generate_drag_trajectory(
         end_y = 0.0
     else:
         direction = random_source.choice((-1.0, 1.0))
-        control_1_y = (
-            direction
-            * vertical_amplitude
-            * random_source.uniform(0.35, 0.75)
-        )
+        control_1_y = direction * vertical_amplitude * random_source.uniform(0.35, 0.75)
         end_y_limit = min(1.5, vertical_amplitude * 0.3)
         end_y = random_source.uniform(-end_y_limit, end_y_limit)
-        control_2_y = (
-            direction
-            * vertical_amplitude
-            * random_source.uniform(0.35, 0.75)
-        )
+        control_2_y = direction * vertical_amplitude * random_source.uniform(0.35, 0.75)
 
     points: list[TrajectoryPoint] = []
     for index in range(point_count):
         normalized_time = index / (point_count - 1)
         progress = (
-            10 * normalized_time**3
-            - 15 * normalized_time**4
-            + 6 * normalized_time**5
+            10 * normalized_time**3 - 15 * normalized_time**4 + 6 * normalized_time**5
         )
         inverse = 1 - progress
 
@@ -534,8 +518,7 @@ async def _read_slider_snapshot(cdp_session: Any) -> _SliderSnapshot:
     missing_nodes = {"background", "target", "button"} - nodes.keys()
     if missing_nodes:
         raise RuntimeError(
-            "closed Shadow DOM 中缺少滑块节点: "
-            + "、".join(sorted(missing_nodes))
+            "closed Shadow DOM 中缺少滑块节点: " + "、".join(sorted(missing_nodes))
         )
 
     background_attributes = _node_attributes(nodes["background"])
@@ -618,8 +601,7 @@ async def solve_closed_shadow_slider(
                 try:
                     snapshot = await _read_slider_snapshot(cdp_session)
                     image_refreshed = previous_snapshot is None or (
-                        snapshot.target_data_url
-                        != previous_snapshot.target_data_url
+                        snapshot.target_data_url != previous_snapshot.target_data_url
                         or snapshot.background_data_url
                         != previous_snapshot.background_data_url
                     )
@@ -664,8 +646,7 @@ async def solve_closed_shadow_slider(
                         if page.is_closed():
                             return False
                         logger.warning(
-                            "[Slider] 低置信度后刷新页面异常，"
-                            f"将继续重新识别: {error}"
+                            f"[Slider] 低置信度后刷新页面异常，将继续重新识别: {error}"
                         )
                 continue
 
@@ -684,9 +665,7 @@ async def solve_closed_shadow_slider(
 
             started_at = loop.time()
             for point in trajectory[1:]:
-                remaining_seconds = (
-                    started_at + point.elapsed_seconds - loop.time()
-                )
+                remaining_seconds = started_at + point.elapsed_seconds - loop.time()
                 if remaining_seconds > 0:
                     await asyncio.sleep(remaining_seconds)
                 await page.mouse.move(start_x + point.x, start_y + point.y)
@@ -724,9 +703,7 @@ async def solve_closed_shadow_slider(
                     "等待验证码图片刷新后重试。"
                 )
 
-        logger.error(
-            f"[Slider] 连续 {max_attempts} 次识别/拖动尝试均未通过。"
-        )
+        logger.error(f"[Slider] 连续 {max_attempts} 次识别/拖动尝试均未通过。")
         return False
     finally:
         if mouse_is_down:

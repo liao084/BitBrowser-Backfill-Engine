@@ -51,12 +51,7 @@ else:
 
 def find_launcher_config() -> Path:
     """从 Launcher 同目录下的 dailyfill/_release 读取正式配置。"""
-    config_path = (
-        runtime_dir
-        / "dailyfill"
-        / "_release"
-        / CONFIG_FILENAME
-    ).resolve()
+    config_path = (runtime_dir / "dailyfill" / "_release" / CONFIG_FILENAME).resolve()
     if config_path.is_file():
         return config_path
     raise FileNotFoundError(
@@ -103,8 +98,7 @@ def build_env_content(values: dict[str, Any]) -> str:
             f"CUSTOMER_NAME={json_env_value(values['customer_name'])}",
             f"REPORT_READY_TIME={values['report_ready_time']}",
             "",
-            "WORKER_HEARTBEAT_SILENCE_SECONDS="
-            f"{values['worker_heartbeat_seconds']}",
+            f"WORKER_HEARTBEAT_SILENCE_SECONDS={values['worker_heartbeat_seconds']}",
             "BUSINESS_HEARTBEAT_SILENCE_SECONDS="
             f"{values['business_heartbeat_seconds']}",
             "",
@@ -117,12 +111,8 @@ def build_env_content(values: dict[str, Any]) -> str:
             f"TIME_TYPE={values['time_type']}",
             f"COOKIE_DIR={json_env_value(values['cookie_dir'])}",
             f"TASK_URL={json_env_value(values['task_url'])}",
-            "DAILY_TASKS='"
-            + json_env_value(values["tasks"], indent=4)
-            + "'",
-            "PLATFORMS='"
-            + json_env_value(values["platforms"], indent=4)
-            + "'",
+            "DAILY_TASKS='" + json_env_value(values["tasks"], indent=4) + "'",
+            "PLATFORMS='" + json_env_value(values["platforms"], indent=4) + "'",
             "",
         ]
     )
@@ -223,9 +213,7 @@ class DailyfillLauncherWindow(QMainWindow):
 
         self.customer_combo = QComboBox()
         self.customer_combo.setEditable(True)
-        self.customer_combo.currentIndexChanged.connect(
-            self._on_customer_changed
-        )
+        self.customer_combo.currentIndexChanged.connect(self._on_customer_changed)
         self.bite_id_edit = QLineEdit()
 
         self.worker_heartbeat_spin = QSpinBox()
@@ -324,19 +312,13 @@ class DailyfillLauncherWindow(QMainWindow):
         group = QGroupBox("每日任务清单")
         layout = QVBoxLayout(group)
         self.task_table = QTableWidget(0, 2)
-        self.task_table.setHorizontalHeaderLabels(
-            ["任务卡片 ID", "目标日期偏移"]
-        )
+        self.task_table.setHorizontalHeaderLabels(["任务卡片 ID", "目标日期偏移"])
         self.task_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.task_table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.task_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.task_table.verticalHeader().setVisible(False)
-        self.task_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.Stretch
-        )
-        self.task_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.Stretch
-        )
+        self.task_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.task_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.task_table.itemSelectionChanged.connect(
             self._load_selected_task_into_editor
         )
@@ -419,9 +401,7 @@ class DailyfillLauncherWindow(QMainWindow):
             defaults.get("cookie_dir", "C:/Users/Administrator/Desktop/COOKIE")
         )
         self.task_url = str(defaults.get("task_url", ""))
-        self.report_ready_time = str(
-            defaults.get("report_ready_time", "")
-        ).strip()
+        self.report_ready_time = str(defaults.get("report_ready_time", "")).strip()
         if apply_customer:
             self._apply_selected_customer_defaults()
 
@@ -440,9 +420,7 @@ class DailyfillLauncherWindow(QMainWindow):
         if "max_attempts" in customer:
             self.max_attempts_spin.setValue(int(customer["max_attempts"]))
         if "target_date_offset_days" in customer:
-            self.default_target_offset_days = int(
-                customer["target_date_offset_days"]
-            )
+            self.default_target_offset_days = int(customer["target_date_offset_days"])
             self.target_offset_spin.setValue(self.default_target_offset_days)
         if "time_type" in customer:
             customer_time_type = str(customer["time_type"]).strip() or "日"
@@ -453,9 +431,7 @@ class DailyfillLauncherWindow(QMainWindow):
                 )
             self.time_type_combo.setCurrentText(customer_time_type)
         if "report_ready_time" in customer:
-            self.report_ready_time = str(
-                customer["report_ready_time"]
-            ).strip()
+            self.report_ready_time = str(customer["report_ready_time"]).strip()
 
     def _clear_customer_state(self) -> None:
         """清除上一个客户的专属内容，避免切换后残留旧配置。"""
@@ -503,10 +479,7 @@ class DailyfillLauncherWindow(QMainWindow):
         }
 
     def _all_tasks(self) -> list[dict[str, int]]:
-        return [
-            self._task_at_row(row)
-            for row in range(self.task_table.rowCount())
-        ]
+        return [self._task_at_row(row) for row in range(self.task_table.rowCount())]
 
     def _append_task_row(self, task: dict[str, Any]) -> None:
         row = self.task_table.rowCount()
@@ -532,8 +505,7 @@ class DailyfillLauncherWindow(QMainWindow):
     def add_task(self) -> None:
         task = self._current_task()
         if any(
-            existing["card_id"] == task["card_id"]
-            for existing in self._all_tasks()
+            existing["card_id"] == task["card_id"] for existing in self._all_tasks()
         ):
             QMessageBox.warning(self, "任务重复", "该任务 ID 已存在。")
             return
@@ -552,17 +524,12 @@ class DailyfillLauncherWindow(QMainWindow):
             for index in range(self.task_table.rowCount())
             if index != row
         ]
-        if any(
-            existing["card_id"] == task["card_id"]
-            for existing in other_tasks
-        ):
+        if any(existing["card_id"] == task["card_id"] for existing in other_tasks):
             QMessageBox.warning(self, "任务重复", "该任务 ID 已存在。")
             return
         self.task_table.item(row, 0).setText(str(task["card_id"]))
         offset_item = self.task_table.item(row, 1)
-        offset_item.setText(
-            self._target_offset_text(task["target_date_offset_days"])
-        )
+        offset_item.setText(self._target_offset_text(task["target_date_offset_days"]))
         offset_item.setData(
             Qt.ItemDataRole.UserRole,
             task["target_date_offset_days"],
@@ -582,9 +549,7 @@ class DailyfillLauncherWindow(QMainWindow):
         if row >= 0:
             task = self._task_at_row(row)
             self.card_id_spin.setValue(task["card_id"])
-            self.target_offset_spin.setValue(
-                task["target_date_offset_days"]
-            )
+            self.target_offset_spin.setValue(task["target_date_offset_days"])
 
     def _selected_platform_values(
         self,
@@ -603,11 +568,7 @@ class DailyfillLauncherWindow(QMainWindow):
                     markers.append(normalized)
 
             selected_platforms.append(
-                {
-                    key: value
-                    for key, value in platform.items()
-                    if key != "markers"
-                }
+                {key: value for key, value in platform.items() if key != "markers"}
             )
 
         for marker in self.custom_markers_edit.text().split(","):
@@ -641,16 +602,15 @@ class DailyfillLauncherWindow(QMainWindow):
         if not self.task_url.strip():
             raise ValueError("Launcher 配置中的 task_url 不能为空")
         if not self.report_ready_time:
-            raise ValueError(
-                "Launcher 配置中的 report_ready_time 不能为空"
+            raise ValueError("Launcher 配置中的 report_ready_time 不能为空")
+        if (
+            re.fullmatch(
+                r"(?:[01]\d|2[0-3]):[0-5]\d",
+                self.report_ready_time,
             )
-        if re.fullmatch(
-            r"(?:[01]\d|2[0-3]):[0-5]\d",
-            self.report_ready_time,
-        ) is None:
-            raise ValueError(
-                "Launcher 配置中的 report_ready_time 必须使用 HH:MM 格式"
-            )
+            is None
+        ):
+            raise ValueError("Launcher 配置中的 report_ready_time 必须使用 HH:MM 格式")
 
         return {
             "customer_name": customer_name,
@@ -708,9 +668,7 @@ class DailyfillLauncherWindow(QMainWindow):
             self.target_offset_spin.setValue(self.default_target_offset_days)
             time_type = str(values.get("TIME_TYPE") or "日").strip() or "日"
             if time_type not in TIME_TYPES:
-                raise ValueError(
-                    "TIME_TYPE 仅支持：" + "、".join(TIME_TYPES)
-                )
+                raise ValueError("TIME_TYPE 仅支持：" + "、".join(TIME_TYPES))
             self.time_type_combo.setCurrentText(time_type)
             self.keep_browser_check.setChecked(
                 str(values.get("KEEP_BROWSER_AFTER_RUN") or "true").lower()
@@ -718,9 +676,7 @@ class DailyfillLauncherWindow(QMainWindow):
             )
             self.cookie_dir = str(values.get("COOKIE_DIR") or self.cookie_dir)
 
-            selected_platforms = json.loads(
-                str(values.get("PLATFORMS") or "[]")
-            )
+            selected_platforms = json.loads(str(values.get("PLATFORMS") or "[]"))
             selected_names = {
                 str(platform.get("name", ""))
                 for platform in selected_platforms
@@ -729,9 +685,7 @@ class DailyfillLauncherWindow(QMainWindow):
             for name, checkbox in self.platform_checks.items():
                 checkbox.setChecked(name in selected_names)
 
-            markers = json.loads(
-                str(values.get("GC_PAGE_URL_MARKERS") or "[]")
-            )
+            markers = json.loads(str(values.get("GC_PAGE_URL_MARKERS") or "[]"))
             known_markers = {
                 str(marker)
                 for platform in self.platforms
@@ -739,9 +693,7 @@ class DailyfillLauncherWindow(QMainWindow):
                 for marker in platform["markers"]
             }
             custom_markers = [
-                str(marker)
-                for marker in markers
-                if str(marker) not in known_markers
+                str(marker) for marker in markers if str(marker) not in known_markers
             ]
             self.custom_markers_edit.setText(", ".join(custom_markers))
 
@@ -769,9 +721,7 @@ class DailyfillLauncherWindow(QMainWindow):
 
             engine_updated = False
             if source_engine.is_file() and not running:
-                temporary_engine = target_engine.with_name(
-                    f"{target_engine.name}.tmp"
-                )
+                temporary_engine = target_engine.with_name(f"{target_engine.name}.tmp")
                 shutil.copy2(source_engine, temporary_engine)
                 os.replace(temporary_engine, target_engine)
                 engine_updated = True

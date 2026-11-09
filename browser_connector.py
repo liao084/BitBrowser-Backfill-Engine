@@ -65,9 +65,7 @@ def normalize_cdp_address(raw_address: str) -> str:
         or parsed.query
         or parsed.fragment
     ):
-        raise ValueError(
-            "CDP_ADDRESS 格式应为 host:port，例如 127.0.0.1:9222"
-        )
+        raise ValueError("CDP_ADDRESS 格式应为 host:port，例如 127.0.0.1:9222")
 
     return parsed.netloc
 
@@ -108,9 +106,7 @@ class BitBrowserConnector:
                 return None
 
             normalized_address = normalize_cdp_address(str(cdp_address))
-            logger.info(
-                f"✓ 获取浏览器 CDP 调试地址成功: {normalized_address}"
-            )
+            logger.info(f"✓ 获取浏览器 CDP 调试地址成功: {normalized_address}")
             return normalized_address
         except (requests.exceptions.RequestException, ValueError) as error:
             logger.error(f"✗ 浏览器连接异常: {error}")
@@ -140,8 +136,7 @@ class ExternalCdpConnector:
 
             browser_name = version_info.get("Browser", "未知浏览器")
             logger.info(
-                f"✓ 外部浏览器 CDP 检查成功: "
-                f"{self.cdp_address} ({browser_name})"
+                f"✓ 外部浏览器 CDP 检查成功: {self.cdp_address} ({browser_name})"
             )
             return self.cdp_address
         except (requests.exceptions.RequestException, ValueError) as error:

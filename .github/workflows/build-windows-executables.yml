@@ -8,11 +8,13 @@ on:
       - main
     paths:
       - "backfill_engine.py"
+      - "backfill_engine_by_month.py"
       - "backfill_engine_by_week.py"
       - "backfill_launcher.py"
       - "backfill_launcher_config.example.json"
       - "browser_connector.py"
       - "daily_engine.py"
+      - "daily_engine_by_month.py"
       - "daily_engine_by_week.py"
       - "daily_run_status.py"
       - "dailyfill_launcher.py"
@@ -68,10 +70,12 @@ jobs:
         run: >
           uv run python -m py_compile
           backfill_engine.py
+          backfill_engine_by_month.py
           backfill_engine_by_week.py
           backfill_launcher.py
           browser_connector.py
           daily_engine.py
+          daily_engine_by_month.py
           daily_engine_by_week.py
           daily_run_status.py
           dailyfill_launcher.py
@@ -99,6 +103,14 @@ jobs:
           --name backfill_engine_by_week
           backfill_engine_by_week.py
 
+      - name: Build Monthly Backfill EXE
+        run: >
+          uv run pyinstaller
+          --clean
+          --onefile
+          --name backfill_engine_by_month
+          backfill_engine_by_month.py
+
       - name: Build Daily EXE
         run: >
           uv run pyinstaller
@@ -116,6 +128,15 @@ jobs:
           --noconsole
           --name daily_engine_by_week
           daily_engine_by_week.py
+
+      - name: Build Monthly Daily EXE
+        run: >
+          uv run pyinstaller
+          --clean
+          --onefile
+          --noconsole
+          --name daily_engine_by_month
+          daily_engine_by_month.py
 
       - name: Build Daily Notify Agent EXE
         run: >
@@ -174,6 +195,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload Monthly Backfill EXE
+        uses: actions/upload-artifact@v7
+        with:
+          name: backfill-engine-by-month-windows
+          path: dist/backfill_engine_by_month.exe
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload Daily EXE
         uses: actions/upload-artifact@v7
         with:
@@ -187,6 +216,14 @@ jobs:
         with:
           name: daily-engine-by-week-windows
           path: dist/daily_engine_by_week.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Monthly Daily EXE
+        uses: actions/upload-artifact@v7
+        with:
+          name: daily-engine-by-month-windows
+          path: dist/daily_engine_by_month.exe
           if-no-files-found: error
           retention-days: 30
 

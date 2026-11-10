@@ -13,4 +13,5 @@ dependencies = [
     "pyside6-essentials>=6.11.1",
     "python-dotenv>=1.1.1",
     "requests>=2.34.2",
+    "ruff>=0.17.4",
 ]

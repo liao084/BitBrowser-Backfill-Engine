@@ -6,9 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -18,33 +18,38 @@ import (
 )
 
 type launcherUI struct {
-	application   fyne.App
-	window        fyne.Window
-	config        *launcherConfig
-	model         settings
-	dirs          map[string]string
-	loading       bool
-	loadErr       error
-	customerNames []string
-	customer      *customerEntry
-	entries       map[string]*widget.Entry
-	platforms     map[string]*widget.Check
-	browser       *widget.Select
-	timeType      *widget.Select
-	keepBrowser   *widget.Check
-	latest        *widget.Check
-	table         *widget.Table
-	selected      int
-	status        *widget.Label
-	count         *widget.Label
-	authority     *widget.Label
-	content       fyne.CanvasObject
-	taskButtons   []*widget.Button
-	editorState   *widget.Label
-	emptyTasks    *widget.Label
-	undoDelete    *widget.Button
-	removedTask   *task
-	removedIndex  int
+	application                               fyne.App
+	window                                    fyne.Window
+	config                                    *launcherConfig
+	model                                     settings
+	dirs                                      map[string]string
+	loading                                   bool
+	loadErr                                   error
+	customerNames                             []string
+	reuseNames                                []string
+	reuseDirs                                 map[string]string
+	customer                                  *customerEntry
+	entries                                   map[string]*widget.Entry
+	platforms                                 map[string]*widget.Check
+	browser                                   *widget.Select
+	timeType                                  *widget.Select
+	keepBrowser                               *widget.Check
+	latest                                    *widget.Check
+	table                                     *taskTable
+	selected                                  int
+	selectionFrom                             int
+	selectionTo                               int
+	taskDrag                                  *taskDrag
+	status                                    *widget.Label
+	count                                     *widget.Label
+	authority                                 *widget.Label
+	content                                   fyne.CanvasObject
+	addTask, updateTask, deleteTask, copyTask *outlinedButton
+	editorState                               *widget.Label
+	emptyTasks                                *widget.Label
+	undoDelete                                *widget.Button
+	removedTasks                              []task
+	removedIndex                              int
 }
 
 func newLauncherUI(application fyne.App, config *launcherConfig) (*launcherUI, error) {
@@ -55,7 +60,7 @@ func newLauncherUI(application fyne.App, config *launcherConfig) (*launcherUI, e
 		return nil, err
 	}
 	window.SetContent(u.content)
-	window.Resize(fyne.NewSize(1200, 900))
+	window.Resize(fyne.NewSize(launcherWidth, launcherHeight))
 	return u, nil
 }
 
@@ -65,6 +70,9 @@ func newModeUI(application fyne.App, window fyne.Window, config *launcherConfig)
 		return nil, err
 	}
 	u := &launcherUI{application: application, config: config, dirs: dirs, customerNames: names, selected: -1, entries: map[string]*widget.Entry{}, platforms: map[string]*widget.Check{}, window: window}
+	if config.DayConfig != nil {
+		u.reuseNames, u.reuseDirs, _ = config.DayConfig.discoverCustomers()
+	}
 	u.status = wrappedLabel("请选择客户，或点击“新建客户”。")
 	u.count = widget.NewLabel("0 条任务")
 	u.editorState = widget.NewLabel("新任务")
@@ -75,23 +83,21 @@ func newModeUI(application fyne.App, window fyne.Window, config *launcherConfig)
 		if u.loading {
 			return
 		}
-		for _, existing := range u.customerNames {
-			if existing == name {
-				u.loadCustomer(name)
-				return
-			}
+		if slices.Contains(u.customerNames, name) || slices.Contains(u.reuseNames, name) {
+			u.loadCustomer(name)
 		}
 	}
 	u.customer.OnSubmitted = func(name string) { u.loadCustomer(strings.TrimSpace(name)) }
 	u.browser = widget.NewSelect([]string{"bitbrowser", "external_cdp"}, func(string) { u.updateBrowserFields() })
 	u.timeType = widget.NewSelect([]string{"日", "周", "近7天", "近30天", "月"}, nil)
 	u.keepBrowser = widget.NewCheck("完成后保留浏览器", nil)
-	u.latest = widget.NewCheck("截至最新完整日期（昨天）", func(checked bool) {
+	u.latest = widget.NewCheck("截至最新完整区间（"+config.periodLabel()+"）", func(checked bool) {
 		if u.entries["end"] == nil {
 			return
 		}
 		if checked {
-			u.entries["end"].SetText(yesterday())
+			_, end := config.completePeriod()
+			u.entries["end"].SetText(end)
 			u.entries["end"].Disable()
 		} else {
 			u.entries["end"].Enable()
@@ -105,23 +111,25 @@ func newModeUI(application fyne.App, window fyne.Window, config *launcherConfig)
 		}
 	})
 
-	sources := widget.NewAccordion(widget.NewAccordionItem("配置来源与目录", container.NewVBox(helperText("部署目录："+config.Root), helperText("主配置："+config.Path))))
+	sources := widget.NewAccordion(widget.NewAccordionItem("配置来源与目录", container.NewVBox(helperText("客户目录："+config.Root), helperText("采集引擎："+filepath.Join(config.Root, "_release", config.EngineFilename)), helperText("主配置："+config.Path))))
 	left := container.NewVBox(u.customerCard(), widget.NewSeparator(), u.runtimeCard(), widget.NewSeparator(), u.platformCard(), widget.NewSeparator(), sources)
 	u.buildTaskTable()
 	listTitle := container.NewBorder(nil, nil, heading("任务清单", theme.SizeNameSubHeadingText), u.count)
 	columns := 4
 	if config.Mode == "daily" {
 		columns = 2
+	} else if !config.customChunkDays() {
+		columns = 3
 	}
 	table := container.New(&taskTableLayout{table: u.table, columns: columns}, u.table)
 	u.emptyTasks = wrappedLabel("暂无任务，在上方填写后点击“新增任务”。")
 	u.emptyTasks.Alignment = fyne.TextAlignCenter
-	u.undoDelete = widget.NewButton("撤销删除", u.restoreTask)
+	u.undoDelete = widget.NewButtonWithIcon("撤销删除", theme.ContentUndoIcon(), u.restoreTask)
 	u.undoDelete.Importance = widget.LowImportance
-	right := container.NewBorder(container.NewVBox(u.taskEditor(), inset(widget.NewSeparator(), 12, 0), listTitle), container.NewBorder(nil, nil, nil, u.undoDelete, helperText("选择表格行以编辑，列表更改需另行保存。")), nil, nil, container.NewStack(table, container.NewCenter(u.emptyTasks)))
-	split := container.NewHSplit(panel(container.NewVScroll(inset(left, 12, 20)), theme.ColorNameBackground), panel(inset(right, 20, 24), theme.ColorNameInputBackground))
+	right := container.NewBorder(container.NewVBox(u.taskEditor(), inset(widget.NewSeparator(), 8, 0), listTitle), container.NewBorder(nil, nil, nil, u.undoDelete, helperText("拖动卡片左侧手柄排序 · Shift + 点击连续选中")), nil, nil, container.NewStack(table, container.NewCenter(u.emptyTasks)))
+	split := container.NewHSplit(panel(container.NewVScroll(inset(left, 8, 16)), theme.ColorNameInputBackground), panel(inset(right, 16, 18), theme.ColorNameInputBackground))
 	split.Offset = 0.40
-	preview := widget.NewButtonWithIcon("预览 .env", theme.DocumentIcon(), func() {
+	preview := newOutlinedButton("预览 .env", theme.DocumentIcon(), func() {
 		s, err := u.readSettings()
 		if err != nil {
 			u.showError(err)
@@ -139,16 +147,16 @@ func newModeUI(application fyne.App, window fyne.Window, config *launcherConfig)
 		popup.Resize(fyne.NewSize(780, 600))
 		popup.Show()
 	})
-	save := widget.NewButtonWithIcon("保存配置", theme.DocumentSaveIcon(), func() { u.save(false) })
-	start := widget.NewButtonWithIcon("保存并启动", theme.MediaPlayIcon(), func() { u.save(true) })
+	save := newOutlinedButton("保存配置", theme.DocumentSaveIcon(), func() { u.save(false) })
+	start := newOutlinedButton("保存并启动", theme.MediaPlayIcon(), func() { u.save(true) })
 	start.Importance = widget.HighImportance
 	if runtime.GOOS != "windows" {
 		start.Disable()
 		save.Importance = widget.HighImportance
 	}
 	actions := container.NewGridWithColumns(3, preview, save, start)
-	footer := inset(container.NewVBox(container.NewBorder(nil, nil, nil, actions, u.status), helperText("保存会覆盖手工补充项，请先备份。")), 12, 24)
-	u.content = container.NewBorder(nil, container.NewVBox(widget.NewSeparator(), footer), nil, nil, split)
+	footer := inset(container.NewVBox(container.NewBorder(nil, nil, nil, actions, u.status), helperText("保存会覆盖手工补充项，请先备份。")), 10, 20)
+	u.content = container.NewBorder(nil, container.NewVBox(widget.NewSeparator(), footer), nil, nil, inset(split, 12, 16))
 	name := ""
 	if len(names) > 0 {
 		name = names[0]
@@ -182,9 +190,9 @@ func (u *launcherUI) customerCard() fyne.CanvasObject {
 		form.Add(field("浏览器来源", u.browser))
 		form.Add(field("CDP 地址", u.entry("cdp_address", "127.0.0.1:9222")))
 	}
-	newButton := widget.NewButton("新建客户", func() { u.loadCustomer(""); u.window.Canvas().Focus(u.customer) })
-	loadButton := widget.NewButton("加载 .env", func() { u.loadCustomer(strings.TrimSpace(u.customer.Text)) })
-	folderButton := widget.NewButton("客户目录", u.openCustomerFolder)
+	newButton := newOutlinedButton("新建客户", theme.ContentAddIcon(), func() { u.loadCustomer(""); u.window.Canvas().Focus(u.customer) })
+	loadButton := newOutlinedButton("加载 .env", theme.DocumentIcon(), func() { u.loadCustomer(strings.TrimSpace(u.customer.Text)) })
+	folderButton := newOutlinedButton("客户目录", theme.FolderOpenIcon(), u.openCustomerFolder)
 	return section("客户与浏览器", container.NewVBox(field("客户", u.customer), container.NewGridWithColumns(3, newButton, loadButton, folderButton), form))
 }
 
@@ -195,13 +203,19 @@ func (u *launcherUI) runtimeCard() fyne.CanvasObject {
 		form.Add(field("最多 CDP 重建", u.entry("max_rebuilds", "5")))
 	} else {
 		form.Add(field("Worker 数量", u.entry("worker_count", "1")))
-		form.Add(field("全局日期偏移 / 天", u.entry("default_offset", "1")))
-		form.Add(field("时间维度", u.timeType))
+		form.Add(field("报告准备时间", u.entry("report_time", "HH:MM")))
+		if u.config.dailyDateOffset() {
+			form.Add(field("全局日期偏移 / 天", u.entry("default_offset", "1")))
+			form.Add(field("采集页面维度", u.timeType))
+		}
 	}
 	content := container.NewVBox(form)
 	if u.config.Mode == "daily" {
+		if !u.config.dailyDateOffset() {
+			content.Add(helperText("固定采集" + u.config.periodLabel()))
+		}
 		content.Add(u.keepBrowser)
-		content.Add(widget.NewAccordion(widget.NewAccordionItem("报告时间 / Cookie / 任务入口", u.authority)))
+		content.Add(widget.NewAccordion(widget.NewAccordionItem("Cookie / 任务入口", u.authority)))
 	}
 	content.Add(helperText("业务页静默应大于 Worker 静默。"))
 	return section("运行参数", content)
@@ -235,12 +249,12 @@ func (u *launcherUI) loadCustomer(name string) {
 	u.loading = true
 	defer func() { u.loading = false }()
 	u.model, u.loadErr = u.config.initialSettings(name), nil
-	u.removedTask = nil
+	u.removedTasks = nil
 	u.selected = -1
 	u.customer.SetText(name)
 	status := "新建客户：填写名称、浏览器参数，并添加任务。"
 	if name != "" {
-		dir, err := u.config.customerDir(name, u.dirs)
+		dir, err := u.config.currentCustomerDir(name, u.dirs)
 		if err != nil {
 			u.loadErr = err
 		} else if _, err := os.Stat(filepath.Join(dir, ".env")); err == nil {
@@ -249,10 +263,19 @@ func (u *launcherUI) loadCustomer(name string) {
 				u.loadErr = err
 			} else {
 				u.model = loaded
+				u.dirs[name] = dir
 				status = "已加载：" + filepath.Join(dir, ".env")
 			}
 		} else if !os.IsNotExist(err) {
 			u.loadErr = err
+		} else if u.reuseDirs[name] != "" {
+			source := u.config.DayConfig
+			sourceDir, err := source.currentCustomerDir(name, u.reuseDirs)
+			if err == nil {
+				u.model, err = source.loadEnv(filepath.Join(sourceDir, ".env"), u.model)
+			}
+			u.loadErr = err
+			status = "已复用日度客户配置。可修改客户名称后保存到当前维度。"
 		} else {
 			status = "该客户暂无 .env，已应用 Launcher 默认配置。"
 		}
@@ -267,7 +290,8 @@ func (u *launcherUI) loadCustomer(name string) {
 
 func (u *launcherUI) setFields() {
 	s := u.model
-	values := map[string]string{"bite_id": s.BiteID, "cdp_address": s.CDPAddress, "worker_silence": strconv.Itoa(s.WorkerSilence), "business_silence": strconv.Itoa(s.BusinessSilence), "max_attempts": strconv.Itoa(s.MaxAttempts), "max_rebuilds": strconv.Itoa(s.MaxRebuilds), "session_hours": strconv.FormatFloat(s.SessionHours, 'f', -1, 64), "worker_count": strconv.Itoa(s.WorkerCount), "default_offset": strconv.Itoa(s.DefaultOffset), "markers": strings.Join(s.CustomMarkers, ", "), "card": "1", "chunk_days": "1", "offset": strconv.Itoa(s.DefaultOffset), "start": yesterday(), "end": yesterday()}
+	start, end := u.config.completePeriod()
+	values := map[string]string{"bite_id": s.BiteID, "cdp_address": s.CDPAddress, "worker_silence": strconv.Itoa(s.WorkerSilence), "business_silence": strconv.Itoa(s.BusinessSilence), "max_attempts": strconv.Itoa(s.MaxAttempts), "max_rebuilds": strconv.Itoa(s.MaxRebuilds), "session_hours": strconv.FormatFloat(s.SessionHours, 'f', -1, 64), "worker_count": strconv.Itoa(s.WorkerCount), "default_offset": strconv.Itoa(s.DefaultOffset), "markers": strings.Join(s.CustomMarkers, ", "), "card": "1", "chunk_days": "1", "offset": strconv.Itoa(s.DefaultOffset), "start": start, "end": end}
 	for key, value := range values {
 		if entry := u.entries[key]; entry != nil {
 			entry.SetText(value)
@@ -275,6 +299,9 @@ func (u *launcherUI) setFields() {
 	}
 	u.browser.SetSelected(s.BrowserType)
 	u.timeType.SetSelected(s.TimeType)
+	if entry := u.entries["report_time"]; entry != nil {
+		entry.SetText(s.ReportTime)
+	}
 	u.keepBrowser.SetChecked(s.KeepBrowser)
 	u.latest.SetChecked(true)
 	for name, check := range u.platforms {
@@ -284,7 +311,7 @@ func (u *launcherUI) setFields() {
 		}
 		check.SetChecked(selected)
 	}
-	u.authority.SetText("报告准备时间：" + s.ReportTime + "\nCookie 目录：" + s.CookieDir + "\n任务入口：" + s.TaskURL)
+	u.authority.SetText("Cookie 目录：" + s.CookieDir + "\n任务入口：" + s.TaskURL)
 	u.updateBrowserFields()
 	u.refreshTasks()
 }
@@ -322,7 +349,15 @@ func (u *launcherUI) readSettings() (settings, error) {
 		}
 		s.SessionHours = hours
 	} else {
-		s.TimeType, s.KeepBrowser = u.timeType.Selected, u.keepBrowser.Checked
+		s.KeepBrowser = u.keepBrowser.Checked
+		if u.config.dailyDateOffset() {
+			s.TimeType = u.timeType.Selected
+		} else if u.config.Dimension == weekDimension {
+			s.TimeType = "周"
+		} else {
+			s.TimeType = "月"
+		}
+		s.ReportTime = strings.TrimSpace(u.entries["report_time"].Text)
 	}
 	return s, validateSettings(u.config.Mode, s)
 }
@@ -362,7 +397,7 @@ func (u *launcherUI) save(start bool) {
 }
 
 func (u *launcherUI) openCustomerFolder() {
-	dir, err := u.config.customerDir(strings.TrimSpace(u.customer.Text), u.dirs)
+	dir, err := u.config.currentCustomerDir(strings.TrimSpace(u.customer.Text), u.dirs)
 	if err == nil {
 		err = os.MkdirAll(dir, 0755)
 	}
@@ -378,5 +413,3 @@ func (u *launcherUI) showError(err error) {
 	u.status.SetText(err.Error())
 	dialog.ShowError(err, u.window)
 }
-
-func yesterday() string { return time.Now().AddDate(0, 0, -1).Format("2006-01-02") }

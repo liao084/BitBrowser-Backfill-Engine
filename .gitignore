@@ -23,6 +23,7 @@
 !launcher-go/*.md
 !launcher-go/*.sh
 !launcher-go/*.plist
+!launcher-go/launcher.ico
 !launcher-go/go.mod
 !launcher-go/go.sum
 !.github/

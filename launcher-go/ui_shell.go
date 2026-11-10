@@ -6,19 +6,27 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
 
-// 每种模式缓存独立的表单与任务。切换只替换视图，不保存或丢弃编辑。
+const launcherWidth, launcherHeight = 1080, 900
+
+type launcherRoute struct {
+	mode, dimension string
+}
+
+// 每个入口缓存独立的表单与任务。
 type launcherShell struct {
 	application fyne.App
 	window      fyne.Window
 	roots       map[string]string
-	views       map[string]*launcherUI
+	views       map[launcherRoute]*launcherUI
 	buttons     map[string]*widget.Button
+	dimensions  map[string]*widget.Button
 	body        *fyne.Container
-	mode        string
+	current     launcherRoute
 }
 
 func newLauncherShell(application fyne.App, mode, root string) (*launcherShell, error) {
@@ -26,15 +34,22 @@ func newLauncherShell(application fyne.App, mode, root string) (*launcherShell, 
 	if err != nil {
 		return nil, err
 	}
-	s := &launcherShell{application: application, window: application.NewWindow("采集任务配置"), roots: roots, views: map[string]*launcherUI{}, buttons: map[string]*widget.Button{}, body: container.NewStack()}
+	initial := launcherRoute{mode: mode, dimension: dayDimension}
+	s := &launcherShell{application: application, window: application.NewWindow("采集任务配置"), roots: roots, views: map[launcherRoute]*launcherUI{}, buttons: map[string]*widget.Button{}, dimensions: map[string]*widget.Button{}, body: container.NewStack(), current: initial}
 	for _, name := range []string{"daily", "backfill"} {
-		name := name
-		label := "每日采集"
+		label := "日常采集"
 		if name == "backfill" {
 			label = "历史补采"
 		}
 		s.buttons[name] = widget.NewButton(label, func() {
-			if err := s.selectMode(name); err != nil {
+			if err := s.selectRoute(launcherRoute{name, s.current.dimension}); err != nil {
+				dialog.ShowError(err, s.window)
+			}
+		})
+	}
+	for i, dimension := range []string{dayDimension, weekDimension, monthDimension} {
+		s.dimensions[dimension] = widget.NewButton([]string{"日度", "周度", "月度"}[i], func() {
+			if err := s.selectRoute(launcherRoute{s.current.mode, dimension}); err != nil {
 				dialog.ShowError(err, s.window)
 			}
 		})
@@ -43,13 +58,22 @@ func newLauncherShell(application fyne.App, mode, root string) (*launcherShell, 
 	if runtime.GOOS != "windows" {
 		caption = "Mac 配置审计版"
 	}
-	header := container.NewBorder(nil, nil, container.NewVBox(heading("采集任务配置", theme.SizeNameHeadingText), helperText(caption)), container.NewGridWithColumns(2, s.buttons["daily"], s.buttons["backfill"]))
-	s.window.SetContent(container.NewBorder(inset(header, 16, 24), nil, nil, nil, s.body))
-	s.window.Resize(fyne.NewSize(1200, 900))
-	if err := s.selectMode(mode); err != nil {
+	navGroup := func(label string, buttons ...fyne.CanvasObject) fyne.CanvasObject {
+		group := panel(inset(container.NewGridWithColumns(len(buttons), buttons...), 3, 3), theme.ColorNameInputBackground)
+		return container.NewVBox(helperText(label), container.NewThemeOverride(group, navigationTheme{application.Settings().Theme()}))
+	}
+	modes := navGroup("采集类型", s.buttons["daily"], s.buttons["backfill"])
+	periods := navGroup("日期维度", s.dimensions[dayDimension], s.dimensions[weekDimension], s.dimensions[monthDimension])
+	navigation := container.New(layout.NewCustomPaddedHBoxLayout(16), modes, periods)
+	mark := panel(inset(widget.NewIcon(workspaceIcon), 9, 9), theme.ColorNameHeaderBackground)
+	brand := container.New(layout.NewCustomPaddedHBoxLayout(10), container.NewCenter(mark), container.NewVBox(heading("采集任务配置", theme.SizeNameHeadingText), helperText(caption)))
+	header := container.NewBorder(nil, nil, brand, navigation)
+	s.window.SetContent(container.NewBorder(container.NewVBox(inset(header, 12, 20), widget.NewSeparator()), nil, nil, nil, s.body))
+	s.window.Resize(fyne.NewSize(launcherWidth, launcherHeight))
+	if err := s.selectRoute(initial); err != nil {
 		// 初始模式缺配置时仍允许切换到另一模式，或补好文件后重新加载。
 		retry := widget.NewButton("重新加载配置", func() {
-			if err := s.selectMode(mode); err != nil {
+			if err := s.selectRoute(initial); err != nil {
 				dialog.ShowError(err, s.window)
 			}
 		})
@@ -58,10 +82,10 @@ func newLauncherShell(application fyne.App, mode, root string) (*launcherShell, 
 	return s, nil
 }
 
-func (s *launcherShell) selectMode(mode string) error {
-	view := s.views[mode]
+func (s *launcherShell) selectRoute(route launcherRoute) error {
+	view := s.views[route]
 	if view == nil {
-		config, err := loadConfig(mode, s.roots[mode])
+		config, err := loadConfig(route.mode, s.roots[route.mode], route.dimension)
 		if err != nil {
 			return err
 		}
@@ -69,15 +93,22 @@ func (s *launcherShell) selectMode(mode string) error {
 		if err != nil {
 			return err
 		}
-		s.views[mode] = view
+		s.views[route] = view
 	}
-	s.mode = mode
+	s.current = route
 	s.body.Objects = []fyne.CanvasObject{view.content}
 	s.body.Refresh()
 	for name, button := range s.buttons {
 		button.Importance = widget.LowImportance
-		if name == mode {
-			button.Importance = widget.MediumImportance
+		if name == route.mode {
+			button.Importance = widget.HighImportance
+		}
+		button.Refresh()
+	}
+	for dimension, button := range s.dimensions {
+		button.Importance = widget.LowImportance
+		if dimension == route.dimension {
+			button.Importance = widget.HighImportance
 		}
 		button.Refresh()
 	}

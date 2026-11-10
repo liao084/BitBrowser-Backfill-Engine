@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"image/color"
 )
 
 func inset(object fyne.CanvasObject, vertical, horizontal float32) *fyne.Container {
@@ -14,7 +15,7 @@ func inset(object fyne.CanvasObject, vertical, horizontal float32) *fyne.Contain
 }
 
 func heading(text string, size fyne.ThemeSizeName) *widget.RichText {
-	return widget.NewRichText(&widget.TextSegment{Text: text, Style: widget.RichTextStyle{SizeName: size, ColorName: theme.ColorNameForeground}})
+	return widget.NewRichText(&widget.TextSegment{Text: text, Style: widget.RichTextStyle{SizeName: size, ColorName: theme.ColorNameForeground, TextStyle: fyne.TextStyle{Bold: true}}})
 }
 
 func helperText(text string) *widget.RichText {
@@ -24,14 +25,18 @@ func helperText(text string) *widget.RichText {
 }
 
 func field(label string, control fyne.CanvasObject) fyne.CanvasObject {
-	return container.NewVBox(widget.NewLabel(label), control)
+	if _, ok := control.(*widget.Select); ok {
+		control = panel(inset(control, 1, 1), theme.ColorNameInputBackground)
+	}
+	return container.New(layout.NewCustomPaddedVBoxLayout(5), helperText(label), control)
 }
 
 func section(title string, content fyne.CanvasObject) fyne.CanvasObject {
-	return inset(container.NewVBox(heading(title, theme.SizeNameSubHeadingText), inset(content, 4, 0)), 8, 0)
+	return inset(container.New(layout.NewCustomPaddedVBoxLayout(10), heading(title, theme.SizeNameSubHeadingText), content), 10, 0)
 }
 
-// 两列字段使用固定 10px 间距；只负责布局，不参与表单状态。
+const fieldGap = 12
+
 type fieldGridLayout struct{}
 
 func (fieldGridLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
@@ -45,15 +50,15 @@ func (fieldGridLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 			row.Height = max(row.Height, other.Height)
 		}
 		if i > 0 {
-			height += 10
+			height += fieldGap
 		}
 		height += row.Height
 	}
-	return fyne.NewSize(width*2+10, height)
+	return fyne.NewSize(width*2+fieldGap, height)
 }
 
 func (fieldGridLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	width := (size.Width - 10) / 2
+	width := (size.Width - fieldGap) / 2
 	var y float32
 	for i := 0; i < len(objects); i += 2 {
 		height := objects[i].MinSize().Height
@@ -61,10 +66,10 @@ func (fieldGridLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 			height = max(height, objects[i+1].MinSize().Height)
 		}
 		for col := 0; col < 2 && i+col < len(objects); col++ {
-			objects[i+col].Move(fyne.NewPos(float32(col)*(width+10), y))
+			objects[i+col].Move(fyne.NewPos(float32(col)*(width+fieldGap), y))
 			objects[i+col].Resize(fyne.NewSize(width, height))
 		}
-		y += height + 10
+		y += height + fieldGap
 	}
 }
 
@@ -82,8 +87,30 @@ func panel(content fyne.CanvasObject, role fyne.ThemeColorName) fyne.CanvasObjec
 }
 
 func (p *themePanel) CreateRenderer() fyne.WidgetRenderer {
-	background := canvas.NewRectangle(p.Theme().Color(p.role, fyne.CurrentApp().Settings().ThemeVariant()))
+	background := canvas.NewRectangle(color.Transparent)
+	background.CornerRadius = 10
+	background.StrokeWidth = 1
+	p.styleSurface(background)
 	return &panelRenderer{WidgetRenderer: widget.NewSimpleRenderer(container.NewStack(background, p.content)), panel: p, background: background}
+}
+
+func (p *themePanel) styleSurface(background *canvas.Rectangle) {
+	variant := fyne.CurrentApp().Settings().ThemeVariant()
+	background.FillColor = p.Theme().Color(p.role, variant)
+	background.StrokeColor = p.Theme().Color(theme.ColorNameSeparator, variant)
+}
+
+// Navigation selection has a quiet fill so the primary action stays visually distinct.
+type navigationTheme struct{ fyne.Theme }
+
+func (t navigationTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	switch name {
+	case theme.ColorNamePrimary:
+		name = theme.ColorNameSelection
+	case theme.ColorNameForegroundOnPrimary:
+		name = theme.ColorNameForeground
+	}
+	return t.Theme.Color(name, variant)
 }
 
 type panelRenderer struct {
@@ -93,7 +120,7 @@ type panelRenderer struct {
 }
 
 type taskTableLayout struct {
-	table   *widget.Table
+	table   *taskTable
 	columns int
 	width   float32
 }
@@ -106,15 +133,15 @@ func (l *taskTableLayout) Layout(_ []fyne.CanvasObject, size fyne.Size) {
 	if l.width != size.Width {
 		l.width = size.Width
 		available := max(float32(0), size.Width-12)
-		for col := 0; col < l.columns; col++ {
-			width := available / float32(l.columns)
-			if l.columns == 2 {
-				width = available * .35
-				if col == 1 {
-					width = available * .65
-				}
-			}
-			l.table.SetColumnWidth(col, width)
+		weights := []float32{.24, .28, .28, .20}
+		switch l.columns {
+		case 2:
+			weights = []float32{.40, .60}
+		case 3:
+			weights = []float32{.26, .37, .37}
+		}
+		for col, weight := range weights {
+			l.table.SetColumnWidth(col, available*weight)
 		}
 	}
 	l.table.Move(fyne.NewPos(0, 0))
@@ -122,6 +149,6 @@ func (l *taskTableLayout) Layout(_ []fyne.CanvasObject, size fyne.Size) {
 }
 
 func (r *panelRenderer) Refresh() {
-	r.background.FillColor = r.panel.Theme().Color(r.panel.role, fyne.CurrentApp().Settings().ThemeVariant())
+	r.panel.styleSurface(r.background)
 	r.WidgetRenderer.Refresh()
 }

@@ -50,6 +50,18 @@ func writeAtomically(path string, content []byte, mode os.FileMode) error {
 	return os.Rename(file.Name(), path)
 }
 
+// 客户可能在启动器打开期间被移动。写入前重新发现，旧位置只用于识别已移除的实例。
+func (c *launcherConfig) currentCustomerDir(name string, previous map[string]string) (string, error) {
+	_, dirs, err := c.discoverCustomers()
+	if err != nil {
+		return "", err
+	}
+	if previous[name] != "" && dirs[name] == "" {
+		return "", fmt.Errorf("找不到已有客户 %q 的配置目录，请确认它位于当前采集入口", name)
+	}
+	return c.customerDir(name, dirs)
+}
+
 func copyEngine(source, target string) error {
 	input, err := os.Open(source)
 	if err != nil {
@@ -87,7 +99,7 @@ func (c *launcherConfig) saveInstance(s settings, dirs map[string]string, start 
 	if err != nil {
 		return "", err
 	}
-	dir, err := c.customerDir(s.Customer, dirs)
+	dir, err := c.currentCustomerDir(s.Customer, dirs)
 	if err != nil {
 		return "", err
 	}
@@ -105,7 +117,7 @@ func (c *launcherConfig) saveInstance(s settings, dirs map[string]string, start 
 	if err := writeAtomically(filepath.Join(dir, ".env"), []byte(content), 0600); err != nil {
 		return "", fmt.Errorf("保存配置失败：%w", err)
 	}
-	detail := "配置已保存；未找到 _release 引擎，未执行复制。"
+	detail := "配置已保存；未找到配置的采集引擎，未执行复制。"
 	source := filepath.Join(c.Root, "_release", c.EngineFilename)
 	if running {
 		detail = "配置已保存；实例正在运行，未覆盖其 EXE。"
@@ -113,7 +125,7 @@ func (c *launcherConfig) saveInstance(s settings, dirs map[string]string, start 
 		if err := copyEngine(source, target); err != nil {
 			return "", fmt.Errorf("配置已保存，但引擎复制失败：%w", err)
 		}
-		detail = "配置已保存，并已同步 _release 中的最新引擎。"
+		detail = "配置已保存，并已同步 " + c.EngineFilename + "。"
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf("配置已保存，但无法读取 _release 引擎：%w", err)
 	}

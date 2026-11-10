@@ -62,34 +62,45 @@ func (t *launcherTheme) Font(style fyne.TextStyle) fyne.Resource {
 	return t.regular
 }
 
+func (t *launcherTheme) Icon(name fyne.ThemeIconName) fyne.Resource {
+	if icon := launcherIcons[name]; icon != nil {
+		return icon
+	}
+	return t.Theme.Icon(name)
+}
+
 func (t *launcherTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
 	light, dark := uint32(0), uint32(0)
 	switch name {
-	case theme.ColorNameBackground, theme.ColorNameDisabledButton:
-		light, dark = 0xf4f3ee, 0x20231f
+	case theme.ColorNameBackground:
+		light, dark = 0xf5f6f7, 0x101113
+	case theme.ColorNameDisabledButton:
+		light, dark = 0xf3f4f5, 0x202226
 	case theme.ColorNameButton, theme.ColorNameInputBackground, theme.ColorNameMenuBackground, theme.ColorNameOverlayBackground:
-		light, dark = 0xfcfbf8, 0x272b25
+		light, dark = 0xffffff, 0x181a1e
 	case theme.ColorNameForeground:
-		light, dark = 0x262923, 0xedece5
-	case theme.ColorNamePlaceHolder, theme.ColorNameDisabled:
-		light, dark = 0x62675c, 0xb9c0b2
+		light, dark = 0x202329, 0xe9ebef
+	case theme.ColorNamePlaceHolder:
+		light, dark = 0x5c6570, 0xa6adb8
+	case theme.ColorNameDisabled:
+		light, dark = 0x6b727c, 0x8d95a1
 	case theme.ColorNameInputBorder:
-		light, dark = 0x858c7d, 0x7f8b75
+		light, dark = 0xcdd1d8, 0x484e57
 	case theme.ColorNameSeparator:
-		light, dark = 0xd6d9ce, 0x4d5547
+		light, dark = 0xe0e3e8, 0x30343b
 	case theme.ColorNamePrimary:
-		light, dark = 0xeca66d, 0xe8aa79
+		light, dark = 0x282e37, 0xe5e9ef
 	case theme.ColorNameForegroundOnPrimary:
-		light, dark = 0x2b2118, 0x2b2118
+		light, dark = 0xffffff, 0x181b20
 	case theme.ColorNameSelection, theme.ColorNamePressed:
-		light, dark = 0xe8ecdf, 0x394331
+		light, dark = 0xe7edf5, 0x2b3645
 	case theme.ColorNameHover, theme.ColorNameHeaderBackground:
-		light, dark = 0xefeee7, 0x353c2f
+		light, dark = 0xf0f2f5, 0x22252a
 	case theme.ColorNameFocus:
 		if variant == theme.VariantDark {
-			return color.NRGBA{R: 245, G: 189, B: 145, A: 100}
+			return color.NRGBA{R: 164, G: 186, B: 213, A: 85}
 		}
-		return color.NRGBA{R: 146, G: 80, B: 28, A: 100}
+		return color.NRGBA{R: 90, G: 117, B: 151, A: 72}
 	case theme.ColorNameShadow:
 		return color.Transparent
 	default:
@@ -111,9 +122,11 @@ func (t *launcherTheme) Size(name fyne.ThemeSizeName) float32 {
 	case theme.SizeNameHeadingText:
 		return 24
 	case theme.SizeNameSubHeadingText:
-		return 18
+		return 16
+	case theme.SizeNameInlineIcon:
+		return 16
 	case theme.SizeNameInputRadius, theme.SizeNameButtonRadius:
-		return 6
+		return 8
 	case theme.SizeNameInputBorder, theme.SizeNameSeparatorThickness:
 		return 1
 	case theme.SizeNamePadding:

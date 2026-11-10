@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,6 +18,9 @@ import (
 
 type launcherConfig struct {
 	Mode, Root, Path, EngineFilename string
+	Dimension                        string
+	DayConfig                        *launcherConfig
+	ListConfiguredCustomers          bool
 	Customers, Platforms             []map[string]any
 	Defaults                         map[string]any
 }
@@ -38,43 +42,130 @@ type settings struct {
 	Tasks                                     []task
 }
 
-func loadConfig(mode, root string) (*launcherConfig, error) {
+const (
+	dayDimension   = "day"
+	weekDimension  = "week"
+	monthDimension = "month"
+)
+
+type launcherConfigFile struct {
+	EngineFilename string           `json:"engine_filename"`
+	Customers      []map[string]any `json:"customers"`
+	Platforms      []map[string]any `json:"platforms"`
+	Defaults       map[string]any   `json:"defaults"`
+}
+
+func readLauncherConfig(path string) (launcherConfigFile, error) {
+	var config launcherConfigFile
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return config, fmt.Errorf("读取 Launcher 配置失败：%s\n%w", path, err)
+	}
+	if err := decodeJSON(content, &config); err != nil || strings.TrimSpace(string(content)) == "null" {
+		return config, fmt.Errorf("配置必须是有效的 JSON 对象：%s (%v)", path, err)
+	}
+	return config, nil
+}
+
+func loadConfig(mode, root, dimension string) (*launcherConfig, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	filename, engine := "backfill_launcher_config.json", "backfill_engine.exe"
+	filename, engine := "backfill_launcher_config.json", "backfill_engine"
 	if mode == "daily" {
-		filename, engine = "dailyfill_launcher_config.json", "daily_engine.exe"
+		filename, engine = "dailyfill_launcher_config.json", "daily_engine"
 	}
-	path := filepath.Join(root, "_release", filename)
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取 Launcher 配置失败：%s\n%w\n请将模式对应的 JSON 配置放到 _release 中。", path, err)
+	basePath := filepath.Join(root, "_release", filename)
+	base, baseErr := readLauncherConfig(basePath)
+	var day *launcherConfig
+	if baseErr == nil {
+		dayEngine := engine + ".exe"
+		if base.EngineFilename != "" {
+			dayEngine = base.EngineFilename
+		}
+		if filepath.Base(dayEngine) != dayEngine || strings.ContainsAny(dayEngine, `/\:`) {
+			baseErr = fmt.Errorf("engine_filename 必须是文件名，不能包含目录")
+		} else {
+			day = newLauncherConfig(mode, root, basePath, dayDimension, dayEngine, base, true)
+		}
 	}
-	var raw struct {
-		EngineFilename string           `json:"engine_filename"`
-		Customers      []map[string]any `json:"customers"`
-		Platforms      []map[string]any `json:"platforms"`
-		Defaults       map[string]any   `json:"defaults"`
+	if dimension == dayDimension {
+		return day, baseErr
 	}
-	if err := decodeJSON(content, &raw); err != nil || strings.TrimSpace(string(content)) == "null" {
-		return nil, fmt.Errorf("配置必须是有效的 JSON 对象：%s (%v)", path, err)
+	if dimension != weekDimension && dimension != monthDimension {
+		return nil, fmt.Errorf("未知日期维度 %q", dimension)
 	}
-	if raw.EngineFilename != "" {
-		engine = raw.EngineFilename
+
+	targetRoot := filepath.Join(filepath.Dir(root), deploymentFolder(mode)+"_by_"+dimension)
+	if strings.EqualFold(root, targetRoot) {
+		return nil, fmt.Errorf("日度与 %s 的部署目录相同：%s", dimension, targetRoot)
 	}
-	if filepath.Base(engine) != engine || strings.ContainsAny(engine, `/\:`) {
-		return nil, fmt.Errorf("engine_filename 必须是文件名，不能包含目录")
+	if info, err := os.Lstat(targetRoot); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("找不到该维度的部署目录：%s", targetRoot)
 	}
-	config := &launcherConfig{Mode: mode, Root: root, Path: path, EngineFilename: engine, Customers: raw.Customers, Defaults: raw.Defaults}
+	configPath := filepath.Join(targetRoot, "_release", filename)
+	config, err := readLauncherConfig(configPath)
+	hasConfig := err == nil
+	if errors.Is(err, os.ErrNotExist) {
+		if baseErr != nil {
+			return nil, baseErr
+		}
+		config, configPath = base, basePath
+	} else if err != nil {
+		return nil, err
+	}
+	result := newLauncherConfig(mode, targetRoot, configPath, dimension, engine+"_by_"+dimension+".exe", config, hasConfig)
+	result.DayConfig = day
+	return result, nil
+}
+
+func newLauncherConfig(mode, root, path, dimension, engine string, raw launcherConfigFile, listConfigured bool) *launcherConfig {
+	config := &launcherConfig{
+		Mode: mode, Root: root, Path: path, Dimension: dimension,
+		EngineFilename: engine,
+		Customers:      raw.Customers, Defaults: raw.Defaults, ListConfiguredCustomers: listConfigured,
+	}
 	for _, platform := range raw.Platforms {
 		_, markersOK := platform["markers"].([]any)
 		if text(platform, "name", "") != "" && markersOK && (mode != "daily" || text(platform, "home_url", "") != "") {
 			config.Platforms = append(config.Platforms, platform)
 		}
 	}
-	return config, nil
+	return config
+}
+
+func (c *launcherConfig) dailyDateOffset() bool {
+	return c.Mode == "daily" && c.Dimension != weekDimension && c.Dimension != monthDimension
+}
+
+func (c *launcherConfig) customChunkDays() bool {
+	return c.Mode == "backfill" && c.Dimension != weekDimension && c.Dimension != monthDimension
+}
+
+func (c *launcherConfig) periodLabel() string {
+	if c.Dimension == weekDimension {
+		return "上个自然周"
+	}
+	if c.Dimension == monthDimension {
+		return "上个自然月"
+	}
+	return "昨天"
+}
+
+func (c *launcherConfig) completePeriod() (string, string) {
+	today := time.Now()
+	end := today.AddDate(0, 0, -1)
+	start := end
+	switch c.Dimension {
+	case weekDimension:
+		end = today.AddDate(0, 0, -1-(int(today.Weekday())+6)%7)
+		start = end.AddDate(0, 0, -6)
+	case monthDimension:
+		end = today.AddDate(0, 0, -today.Day())
+		start = end.AddDate(0, 0, 1-end.Day())
+	}
+	return start.Format(time.DateOnly), end.Format(time.DateOnly)
 }
 
 func decodeJSON(content []byte, target any) error {
@@ -139,43 +230,54 @@ func (c *launcherConfig) initialSettings(name string) settings {
 
 func (c *launcherConfig) discoverCustomers() ([]string, map[string]string, error) {
 	names, dirs := map[string]bool{}, map[string]string{}
-	for _, customer := range c.Customers {
-		if name := strings.TrimSpace(text(customer, "name", "")); name != "" {
-			names[name] = true
+	direct := map[string]string{}
+	root := c.Root
+	if c.ListConfiguredCustomers {
+		for _, customer := range c.Customers {
+			if name := strings.TrimSpace(text(customer, "name", "")); name != "" {
+				names[name] = true
+			}
 		}
 	}
-	if c.Mode == "backfill" {
-		entries, err := os.ReadDir(c.Root)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, nil, err
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		for _, entry := range entries {
-			if entry.IsDir() && entry.Name() != "_release" {
-				names[entry.Name()] = true
-			}
-		}
-	} else {
-		err := filepath.WalkDir(c.Root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() && entry.Name() == "_release" {
+		if entry.IsDir() {
+			if strings.EqualFold(entry.Name(), "_release") {
 				return filepath.SkipDir
 			}
-			if entry.IsDir() || entry.Name() != ".env" {
-				return nil
+			if c.Mode == "backfill" && filepath.Dir(path) == root {
+				// 兼容已有直接子目录；实际含 .env 的嵌套客户优先使用扫描路径。
+				direct[entry.Name()] = path
 			}
-			dir := filepath.Dir(path)
-			name := filepath.Base(dir)
-			if previous, exists := dirs[name]; exists && previous != dir {
-				return fmt.Errorf("发现重名客户目录 %q：\n%s\n%s", name, previous, dir)
-			}
-			dirs[name], names[name] = dir, true
 			return nil
-		})
-		if err != nil && !os.IsNotExist(err) {
-			return nil, nil, err
 		}
+		if entry.Name() != ".env" || filepath.Dir(path) == root {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		name := filepath.Base(dir)
+		if previous, exists := dirs[name]; exists && previous != dir {
+			return fmt.Errorf("发现重名客户目录 %q：\n%s\n%s", name, previous, dir)
+		}
+		dirs[name], names[name] = dir, true
+		if c.Mode == "backfill" {
+			rel, err := filepath.Rel(root, dir)
+			if group, _, nested := strings.Cut(rel, string(os.PathSeparator)); err == nil && nested {
+				delete(direct, group)
+			}
+		}
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		return nil, nil, err
+	}
+	for name, dir := range direct {
+		if dirs[name] == "" {
+			dirs[name] = dir
+		}
+		names[name] = true
 	}
 	list := make([]string, 0, len(names))
 	for name := range names {
@@ -258,8 +360,11 @@ func validateSettings(mode string, s settings) error {
 		if s.TimeType != "日" && s.TimeType != "周" && s.TimeType != "近7天" && s.TimeType != "近30天" && s.TimeType != "月" {
 			return fmt.Errorf("时间维度只支持日、周、近7天、近30天、月")
 		}
-		if strings.TrimSpace(s.CookieDir) == "" || strings.TrimSpace(s.TaskURL) == "" || !reportTime.MatchString(s.ReportTime) {
-			return fmt.Errorf("Launcher 配置必须提供 cookie_dir、task_url，以及 HH:MM 格式的 report_ready_time")
+		if !reportTime.MatchString(s.ReportTime) {
+			return fmt.Errorf("报告准备时间应为 HH:MM，例如 09:30")
+		}
+		if strings.TrimSpace(s.CookieDir) == "" || strings.TrimSpace(s.TaskURL) == "" {
+			return fmt.Errorf("Launcher 配置必须提供 cookie_dir 和 task_url")
 		}
 	}
 	return nil

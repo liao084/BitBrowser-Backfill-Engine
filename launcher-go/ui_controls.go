@@ -1,17 +1,70 @@
 package main
 
 import (
+	"image/color"
 	"math"
 	"strconv"
 	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
+
+type outlinedButton struct{ widget.Button }
+
+func newOutlinedButton(label string, icon fyne.Resource, action func()) *outlinedButton {
+	button := &outlinedButton{Button: widget.Button{Text: label, Icon: icon, OnTapped: action}}
+	button.ExtendBaseWidget(button)
+	return button
+}
+
+func (b *outlinedButton) CreateRenderer() fyne.WidgetRenderer {
+	r := &outlinedButtonRenderer{
+		WidgetRenderer: b.Button.CreateRenderer(),
+		button:         b, border: canvas.NewRectangle(color.Transparent),
+	}
+	r.styleBorder()
+	return r
+}
+
+type outlinedButtonRenderer struct {
+	fyne.WidgetRenderer
+	button *outlinedButton
+	border *canvas.Rectangle
+}
+
+func (r *outlinedButtonRenderer) Objects() []fyne.CanvasObject {
+	objects := append([]fyne.CanvasObject(nil), r.WidgetRenderer.Objects()...)
+	return append(objects, r.border)
+}
+
+func (r *outlinedButtonRenderer) Layout(size fyne.Size) {
+	r.WidgetRenderer.Layout(size)
+	r.border.Move(fyne.NewPos(.5, .5))
+	r.border.Resize(fyne.NewSize(max(0, size.Width-1), max(0, size.Height-1)))
+}
+
+func (r *outlinedButtonRenderer) Refresh() {
+	r.WidgetRenderer.Refresh()
+	r.styleBorder()
+	r.border.Refresh()
+}
+
+func (r *outlinedButtonRenderer) styleBorder() {
+	th := r.button.Theme()
+	role := theme.ColorNameInputBorder
+	if r.button.Disabled() {
+		role = theme.ColorNameSeparator
+	}
+	r.border.StrokeColor = th.Color(role, fyne.CurrentApp().Settings().ThemeVariant())
+	r.border.StrokeWidth = th.Size(theme.SizeNameInputBorder)
+	r.border.CornerRadius = th.Size(theme.SizeNameButtonRadius)
+}
 
 type numberRange struct {
 	min, max, step float64
@@ -135,7 +188,7 @@ func (arrowLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 }
 
-func (u *launcherUI) dateEntry(key string) *widget.Entry {
+func (u *launcherUI) dateEntry(key string) fyne.CanvasObject {
 	entry := u.entry(key, "YYYY-MM-DD")
 	if entry.ActionItem != nil {
 		return entry
@@ -158,7 +211,28 @@ func (u *launcherUI) dateEntry(key string) *widget.Entry {
 	})
 	button.Importance = widget.LowImportance
 	entry.ActionItem = button
+	if key == "end" {
+		return container.NewThemeOverride(entry, &lockedDateTheme{Theme: entry.Theme(), entry: entry})
+	}
 	return entry
+}
+
+// 自动结束日期仍可清楚阅读，用底色标示锁定状态。
+type lockedDateTheme struct {
+	fyne.Theme
+	entry *widget.Entry
+}
+
+func (t *lockedDateTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	if t.entry.Disabled() {
+		switch name {
+		case theme.ColorNameDisabled:
+			name = theme.ColorNameForeground
+		case theme.ColorNameInputBackground:
+			name = theme.ColorNameHeaderBackground
+		}
+	}
+	return t.Theme.Color(name, variant)
 }
 
 // 使用虚拟化列表限制弹层高度，保留客户名输入及原有加载回调。

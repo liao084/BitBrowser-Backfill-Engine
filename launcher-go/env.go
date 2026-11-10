@@ -97,6 +97,14 @@ type dailyEnvTask struct {
 }
 
 func (c *launcherConfig) buildEnv(s settings) (string, error) {
+	if c.Mode == "daily" {
+		switch c.Dimension {
+		case weekDimension:
+			s.TimeType = "周"
+		case monthDimension:
+			s.TimeType = "月"
+		}
+	}
 	if err := validateSettings(c.Mode, s); err != nil {
 		return "", err
 	}
@@ -235,6 +243,7 @@ func (c *launcherConfig) loadEnv(path string, s settings) (settings, error) {
 		s.WorkerCount = integer("WORKER_COUNT", 1)
 		s.DefaultOffset = integer("TARGET_DATE_OFFSET_DAYS", 1)
 		s.TimeType = get("TIME_TYPE", "日")
+		s.ReportTime = get("REPORT_READY_TIME", s.ReportTime)
 		s.CookieDir = get("COOKIE_DIR", s.CookieDir)
 		keepBrowser := get("KEEP_BROWSER_AFTER_RUN", strconv.FormatBool(s.KeepBrowser))
 		s.KeepBrowser = strings.EqualFold(keepBrowser, "true") || keepBrowser == "1" || strings.EqualFold(keepBrowser, "yes")

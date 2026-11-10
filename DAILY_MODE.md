@@ -2,6 +2,10 @@
 
 `daily_engine.py` 在历史补采核心业务动作之上增加了浏览器重启、平台登录态重建预检、动态 Worker 页面、共享任务池和单任务即时重试。
 
+周、月入口沿用同一套登录和 Worker 流程，分别由 `daily_engine_by_week.py` 和 `daily_engine_by_month.py` 固定采集上个自然周和上个自然月。任务卡片仍来自 `DAILY_TASKS`，两种入口由引擎确定日期区间，原有的日期及偏移字段仍经过配置校验。日、周、月的目录与引擎对应关系见 [统一启动器说明](launcher-go/README.md)。
+
+周版每次写入目标区间前，先用上个完整自然周初始化日期范围。页面输入框为只读，`WeeklyEngine.inject_dates()` 沿输入框关联的 Vue 实例父链找到周类型的 `ElDatePicker`，通过组件事件提交开始、结束日期，随后校验绑定值落在目标周内。日常周采集和周补采共用这段逻辑。
+
 ## 部署文件
 
 将以下文件放在同一目录：
@@ -80,7 +84,7 @@ Daily Engine 的任务日期优先级为：单任务 `date`、全局 `TARGET_DAT
 - `auth_manager.py` 负责预检顺序、共享登录环境和结果汇总；`login_flows.py` 保存各 `auth_mode` 的完整页面操作。
 - 登录预检不再全局清空 `BrowserContext` Cookie；`pkl_cookie` 流程先完整加载并格式化 pkl，再只清理其中涉及的精确 domain，随后注入并验证。
 - 同一轮预检的所有流程共用一个 `LoginRuntime`；已经清理过的精确 domain 字符串会被记录，后续平台遇到完全相同的 domain 时只注入自己的 Cookie，不再重复清理。父域和子域仍是两个不同值。
-- 天猫超市后台使用 `tmall_supermarket_active_login`：流程从该平台的 `auth_params.username` 和 `auth_params.password` 读取帐密，在登录 iframe 内填写后依次点击“登录”和“进入商家”，最后以 `home_url` 的域名与路径确认进入目标业务页。帐密以明文保存在部署环境的 `.env` 中，不要写入 Launcher 配置或提交到 Git。
+- 天猫超市后台的 `tmall_supermarket_active_login` 从 `auth_params` 读取帐密。在登录 iframe 内点击“登录”后，最多等 10 秒探测滑块。出现时按滑块和轨道的页面坐标执行拖动。两条路径都会继续点击“进入商家”，并等待 URL 匹配 `home_url` 的域名与路径。帐密以明文保存在部署环境的 `.env` 中，请仅在部署环境维护。
 - 登录态重建全部失败时不会创建任务池；失败平台页面会保留供人工登录。
 - Context 新页面观察器只在至少一个平台预检成功后挂载，不扫描登录预检阶段已经存在的页面，因此保留下来的失败诊断页不会被业务页 GC 误关。
 - 每个新建 Worker 最多等待 90 秒，以首个可见的 `div.workTool_page_card_test_dataCard:visible` 可点击作为就绪信号；隐藏的同名旧节点不会再阻塞全部 Worker 初始化。
@@ -105,7 +109,7 @@ uv run pyinstaller --onefile --noconsole --name daily_engine daily_engine.py
 
 `.env` 是部署时的外部文件，不要使用 PyInstaller 打进 EXE。
 
-## Dailyfill Launcher 部署
+## Python 版 Dailyfill Launcher 部署
 
 Launcher 使用与 Backfill Launcher 相同的桌面部署布局：
 

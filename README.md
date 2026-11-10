@@ -2,10 +2,13 @@
 
 基于 Playwright CDP 的数仓采集 RPA。项目围绕同一套稳定的 Worker、任务账本、异常隔离和页面回收能力，历史补采可连接 BitBrowser，也可接管已开启远程调试的 Edge、Chrome 等 Chromium 浏览器。
 
-| 模式 | 入口 | 用途 |
+| 维度 | 日常采集 | 历史补采 |
 | --- | --- | --- |
-| 历史补采 | `backfill_engine.py` | 通过 `.env` 选择 BitBrowser 或外部 Chromium CDP，将日期范围切分为区块并由多个既有 Worker 动态补采。 |
-| 日常采集 | `daily_engine.py` | 重启指定 Bit 浏览器、按平台配置执行登录预检、创建 Worker，并让失败的单日任务立即回队重试。 |
+| 日度 | `daily_engine.py` 按配置的日期或偏移采集 | `backfill_engine.py` 按 `chunk_days` 拆分日期区间 |
+| 周度 | `daily_engine_by_week.py` 采集上个自然周 | `backfill_engine_by_week.py` 补采区间内的完整自然周 |
+| 月度 | `daily_engine_by_month.py` 采集上个自然月 | `backfill_engine_by_month.py` 补采区间内的完整自然月 |
+
+日常采集在创建 Worker 前重启指定 BitBrowser，并按平台配置执行登录预检。历史补采连接已准备好 Worker 页的 BitBrowser 或外部 Chromium CDP。周、月入口沿用各自模式的 `.env` 和执行流程。
 
 `daily_notify_agent.py` 是日常采集的旁路巡检器：它读取各客户目录中的 `.env`、`daily_run_status.json`、`daily_results.jsonl` 和 `daily_run.log`，定时发送一条可展开客户详情的本机飞书汇总卡片，不参与任何浏览器操作。
 
@@ -20,12 +23,14 @@
 
 ```text
 backfill/
-  backfill_engine.py       # 历史补采入口与通用 Worker 能力
+  backfill_engine.py       # 日度补采入口与通用 Worker 能力
+  backfill_engine_by_{week,month}.py # 周度和月度补采入口
   backfill_launcher.py     # Backfill 客户配置和实例启动 GUI
   browser_connector.py     # BitBrowser / 外部 Chromium CDP 连接器
-  daily_engine.py          # 日常采集入口
+  daily_engine.py          # 日度日常采集入口与登录预检编排
+  daily_engine_by_{week,month}.py # 周度和月度日常采集入口
   dailyfill_launcher.py    # Dailyfill 客户配置和实例启动 GUI
-  launcher-go/            # Go / Fyne 统一启动器，可切换每日采集与历史补采
+  launcher-go/            # Go / Fyne 统一启动器，切换采集类型与日期维度
   auth_manager.py          # 登录预检编排与 AuthReport 汇总
   login_flows.py           # pkl Cookie、1688 等具体登录流程
   slider_motion_tools.py   # 拼多多 closed Shadow DOM 滑块识别与拖动
@@ -71,11 +76,11 @@ uv run pyinstaller --onefile --name daily_notify_agent daily_notify_agent.py
 
 部署时将对应 EXE 与其配置文件放在同一目录：`backfill_engine.exe` 和 `daily_engine.exe` 使用 `.env`，`daily_notify_agent.exe` 使用 `notify_agent.env`。
 
-CI 生成的两个 Launcher 部署包使用相同结构：Launcher 位于部署包根目录，对应的 Engine 与 Launcher 配置位于 `backfill\_release` 或 `dailyfill\_release`。`_release` 中只保存通用发布文件，客户实例由 Launcher 在对应主目录下创建。部署包还会分别包含 `backfill\sync_backfill_engine.bat` 和 `dailyfill\sync_daily_engine.bat`：前者扫描 `backfill` 根目录下一层、包含 `.env` 的客户目录；后者递归扫描 `dailyfill\DY_JD`、`dailyfill\JD` 和 `dailyfill\SYCM` 三个分类目录。两者都把 `_release` 中的新版 Engine 覆盖同步到匹配的客户目录，正在运行而无法覆盖的 EXE 会计入失败。
+GitHub Actions 的 `Build Windows Executables` 提供六个采集引擎的 Windows 产物，可手动运行。周、月产物沿用上表中的入口文件名，例如 `daily_engine_by_week.exe` 和 `backfill_engine_by_month.exe`。CI 也提供日度 Python Launcher 部署包，包含对应的日度引擎、配置模板和同步脚本。
 
-另有独立构建的 Go / Fyne 统一启动器 `Launcher.exe`，默认每日采集，可切换历史补采。它放在 `dailyfill` 与 `backfill` 的共同父目录，沿用各模式 `_release` 中的 JSON 和 Python 引擎 EXE；不依赖 PySide6。当前 CI 仍生成原 Python Launcher，Go 版的 Mac 构建与 Windows 交叉构建见上述专用说明。
+Go / Fyne 的 `Launcher.exe` 单独交叉构建，放在 `dailyfill`、`backfill` 和四个带 `_by_week`、`_by_month` 后缀目录的共同父目录。两个日度目录的 `_release` 分别提供 `dailyfill_launcher_config.json` 和 `backfill_launcher_config.json`，周、月可复用它们，也可通过各自 `_release` 内的同名 JSON 覆盖。各入口始终从对应目录的 `_release` 同步采集引擎。 [统一启动器部署与构建](launcher-go/README.md)
 
-两个 Launcher 都可以先保存平台留空的基础 `.env`，方便之后人工补充特化字段；Engine 启动时仍会执行自己的必填校验。Launcher 再次保存会重写 `.env`，因此人工维护的帐密、额外平台和其他特化项必须重新核对。
+Launcher 可以先保存平台留空的基础 `.env`，方便之后人工补充特化字段。Engine 启动时仍会执行必填校验。Launcher 再次保存会重写 `.env`，因此人工维护的帐密、额外平台和其他特化项需要重新核对。
 
 历史补采的浏览器连接方式由 `.env` 决定：
 

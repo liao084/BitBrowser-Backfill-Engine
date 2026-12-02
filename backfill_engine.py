@@ -24,6 +24,7 @@ from playwright.async_api import (
     Browser,
     BrowserContext,
     ElementHandle,
+    Error as PlaywrightError,
     Locator,
     Page,
     TimeoutError as PlaywrightTimeoutError,
@@ -147,6 +148,7 @@ class BackfillEngine:
         max_attempts: int = 5,
         cdp_session_lifetime_hours: float = 3.5,
         max_cdp_rebuilds: int = 5,
+        network_error_cooldown_minutes: int = 0,
     ):
         self.bt_url = "http://127.0.0.1:54345"
         self.bite_id = bite_id
@@ -204,6 +206,9 @@ class BackfillEngine:
         self.cdp_session_lifetime_seconds = cdp_session_lifetime_hours * 3600
         self.cdp_session_lifetime_hours = cdp_session_lifetime_hours
         self.max_cdp_rebuilds = max_cdp_rebuilds
+        self.network_error_cooldown_minutes = network_error_cooldown_minutes
+        # 所有 Worker 和重建后的 CDP 会话共用此截止时间。
+        self.network_error_cooldown_until = 0.0
         self._error_toast_close_tasks: set[asyncio.Task] = set()
         self._gc_background_tasks: set[asyncio.Task] = set()
 
@@ -654,6 +659,33 @@ class BackfillEngine:
                         pass
 
         logger.debug(f"Worker-{worker_id} 红色错误提示监控结束。")
+
+    async def _monitor_worker_network_errors(self, page: Page, worker_id: str) -> None:
+        message = page.locator(
+            ".el-message__content:has-text('网络错误'):visible"
+            ":not([data-rpa-network-error-seen])"
+        ).first
+        while not page.is_closed():
+            try:
+                # 等到新的可见提示，并在对应节点上标记，避免同一弹窗反复续期。
+                await message.evaluate(
+                    "node => node.setAttribute('data-rpa-network-error-seen', '1')",
+                    timeout=0,
+                )
+            except PlaywrightError as error:
+                if page.is_closed() or self._fatal_page_error_reason(error):
+                    return
+                logger.warning(f"Worker-{worker_id} 等待网络错误提示失败: {error}")
+                await asyncio.sleep(2)
+                continue
+
+            self.network_error_cooldown_until = (
+                time.monotonic() + self.network_error_cooldown_minutes * 60
+            )
+            logger.warning(
+                f"Worker-{worker_id} 检测到网络错误，所有 Worker 从现在起"
+                f"暂停领取新任务 {self.network_error_cooldown_minutes} 分钟。"
+            )
 
     async def _stop_error_toast_monitors(
         self,
@@ -1810,7 +1842,18 @@ class BackfillEngine:
         task_queue: asyncio.Queue,
         session_control: CdpSessionControl,
     ) -> Optional[Dict[str, Any]]:
-        """等待队列任务；截止或停止信号发生后不再领取。"""
+        """领取前等待共享冷却结束；已在 queue.get() 中等待的 Worker 继续领取。"""
+        while True:
+            cooldown_left = self.network_error_cooldown_until - time.monotonic()
+            if cooldown_left <= 0:
+                break
+            try:
+                await asyncio.wait_for(session_control.stop_event.wait(), cooldown_left)
+                return None
+            except TimeoutError:
+                # 等待期间其他 Worker 可能报告了新弹窗，按最新截止时间继续等。
+                continue
+
         if session_control.stop_event.is_set():
             return None
 
@@ -1992,15 +2035,20 @@ class BackfillEngine:
                 session_control.request_stop("connection_lost")
 
             browser.on("disconnected", on_disconnected)
-            error_toast_monitors = [
-                asyncio.create_task(
-                    self._monitor_worker_error_toasts(
-                        page,
-                        f"页面-{index + 1}",
+            error_toast_monitors = []
+            for index, page in enumerate(worker_pages):
+                worker_id = f"页面-{index + 1}"
+                error_toast_monitors.append(
+                    asyncio.create_task(
+                        self._monitor_worker_error_toasts(page, worker_id)
                     )
                 )
-                for index, page in enumerate(worker_pages)
-            ]
+                if self.network_error_cooldown_minutes:
+                    error_toast_monitors.append(
+                        asyncio.create_task(
+                            self._monitor_worker_network_errors(page, worker_id)
+                        )
+                    )
             try:
                 result = await self._run_task_pool_session(
                     worker_pages,
@@ -2371,6 +2419,9 @@ if __name__ == "__main__":
     )
     try:
         config = load_runtime_config()
+        network_error_cooldown_minutes = _load_positive_int_env(
+            "BACKFILL_NETWORK_ERROR_COOLDOWN_MINUTES", 30
+        )
     except (OSError, ValueError) as error:
         logger.error(f"运行配置加载失败: {error}")
         sys.exit(1)
@@ -2389,5 +2440,6 @@ if __name__ == "__main__":
         max_attempts=config.max_attempts,
         cdp_session_lifetime_hours=config.cdp_session_lifetime_hours,
         max_cdp_rebuilds=config.max_cdp_rebuilds,
+        network_error_cooldown_minutes=network_error_cooldown_minutes,
     )
     asyncio.run(engine.run(config.tasks_config))

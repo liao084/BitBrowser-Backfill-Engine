@@ -91,6 +91,86 @@
             ],
             "auth_mode": "1688_button_login",
             "cookie_enabled": false
+        },
+        {
+            "name": "天猫超市后台",
+            "markers": [],
+            "home_url": "https://web.txcs.tmall.com/pages/chaoshi/merchandise_sc_item_list_rex?fromSC=1",
+            "auth_mode": "tmall_supermarket_active_login",
+            "cookie_enabled": false,
+            "auth_params": {
+                "username": "",
+                "password": ""
+            }
+        },
+        {
+            "name": "千牛工作台",
+            "markers": [],
+            "home_url": "https://myseller.taobao.com/home.htm/QnworkbenchHome/",
+            "auth_mode": "qianniu_workbench_active_login",
+            "cookie_enabled": false,
+            "auth_params": {
+                "username": "",
+                "password": ""
+            }
+        },
+        {
+            "name": "抖店主动登录",
+            "markers": [],
+            "home_url": "https://buyin.jinritemai.com/dashboard/data/financial/list",
+            "auth_mode": "dou_shop_active_login",
+            "cookie_enabled": false,
+            "auth_params": {
+                "username": "",
+                "password": "",
+                "shop_name": ""
+            }
+        },
+        {
+            "name": "拼多多商家后台",
+            "markers": [],
+            "home_url": "https://mms.pinduoduo.com/home/",
+            "auth_mode": "pdd_active_login",
+            "cookie_enabled": false,
+            "auth_params": {
+                "username": "",
+                "password": ""
+            }
+        },
+        {
+            "name": "快手小店",
+            "markers": [],
+            "home_url": "https://s.kwaixiaodian.com/zone/goods/manage/comment/list?fromSC=1",
+            "auth_mode": "kuaishou_xiaodian_active_login",
+            "cookie_enabled": false,
+            "auth_params": {
+                "username": "",
+                "password": "",
+                "shop_name": ""
+            }
+        },
+        {
+            "name": "热度云",
+            "markers": [],
+            "home_url": "https://seller.sviptrader.com/home/index?islogin=1",
+            "auth_mode": "reduyun_active_login",
+            "cookie_enabled": false,
+            "auth_params": {
+                "username": "",
+                "password": "",
+                "shop_name": ""
+            }
+        },
+        {
+            "name": "鲸钻客",
+            "markers": [],
+            "home_url": "https://wp-admin.haozke.com/admin/home",
+            "auth_mode": "jingzuanke_active_login",
+            "cookie_enabled": false,
+            "auth_params": {
+                "username": "",
+                "password": ""
+            }
         }
     ],
     "defaults": {

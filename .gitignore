@@ -70,3 +70,24 @@ Thumbs.db
 
 # 外部参考脚本仅用于本地兼容性分析，不属于项目交付内容
 131_pdd_lpjy.py
+
+# GPUI Launcher sources and reproducible dependency manifest
+!/launcher-gpui/
+!/launcher-gpui/Cargo.toml
+!/launcher-gpui/Cargo.lock
+!/launcher-gpui/README.md
+!/launcher-gpui/*.sh
+!/launcher-gpui/*.plist
+!/launcher-gpui/assets/
+!/launcher-gpui/assets/launcher.ico
+!/launcher-gpui/assets/launcher.icns
+!/launcher-gpui/src/
+!/launcher-gpui/src/*.rs
+!/launcher-gpui/vendor/
+!/launcher-gpui/vendor/gpui-pre-windows/
+!/launcher-gpui/vendor/gpui-pre-windows/Cargo.toml
+!/launcher-gpui/vendor/gpui-pre-windows/LICENSE-APACHE
+!/launcher-gpui/vendor/gpui-pre-windows/build.rs
+!/launcher-gpui/vendor/gpui-pre-windows/src/
+!/launcher-gpui/vendor/gpui-pre-windows/src/*.rs
+!/launcher-gpui/vendor/gpui-pre-windows/src/*.hlsl

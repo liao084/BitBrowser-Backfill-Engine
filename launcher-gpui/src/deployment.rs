@@ -1,0 +1,597 @@
+use crate::env_file::EnvFile;
+use crate::platforms::{BACKFILL_PLATFORM_NAMES, MARKERS};
+use chrono::{Datelike, Days, Local, NaiveDate};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Mode {
+    Daily,
+    Backfill,
+}
+
+impl Mode {
+    pub const ALL: [Self; 2] = [Self::Daily, Self::Backfill];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Daily => "日常采集",
+            Self::Backfill => "历史补采",
+        }
+    }
+
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Daily => "dailyfill",
+            Self::Backfill => "backfill",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Period {
+    Day,
+    Week,
+    Month,
+}
+
+impl Period {
+    pub const ALL: [Self; 3] = [Self::Day, Self::Week, Self::Month];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Day => "日度",
+            Self::Week => "周度",
+            Self::Month => "月度",
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Day => "",
+            Self::Week => "_by_week",
+            Self::Month => "_by_month",
+        }
+    }
+
+    pub fn complete_range(self) -> (NaiveDate, NaiveDate) {
+        let today = Local::now().date_naive();
+        match self {
+            Self::Day => {
+                let yesterday = today.pred_opt().unwrap();
+                (yesterday, yesterday)
+            }
+            Self::Week => {
+                let monday = today - Days::new(today.weekday().num_days_from_monday().into());
+                (monday - Days::new(7), monday - Days::new(1))
+            }
+            Self::Month => {
+                let end = today.with_day(1).unwrap().pred_opt().unwrap();
+                (end.with_day(1).unwrap(), end)
+            }
+        }
+    }
+
+    pub fn range_text(self) -> String {
+        let (start, end) = self.complete_range();
+        if start == end {
+            start.to_string()
+        } else {
+            format!("{start} 至 {end}")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Route {
+    pub mode: Mode,
+    pub period: Period,
+}
+
+impl Route {
+    pub fn load(self, parent: &Path) -> Result<Deployment, String> {
+        let base = self.mode.folder();
+        let root = parent.join(format!("{base}{}", self.period.suffix()));
+        let filename = format!("{base}_launcher_config.json");
+        let local_path = root.join("_release").join(&filename);
+        let base_path = parent.join(base).join("_release").join(filename);
+        let (config, configured, path) = match read_config(&local_path) {
+            Ok(config) => (config, true, local_path),
+            Err(ReadConfigError::Missing) if self.period != Period::Day => (
+                read_config(&base_path).map_err(|err| err.message(&base_path))?,
+                false,
+                base_path,
+            ),
+            Err(err) => return Err(err.message(&local_path)),
+        };
+        let stem = match self.mode {
+            Mode::Daily => "daily_engine",
+            Mode::Backfill => "backfill_engine",
+        };
+        let engine = if self.period == Period::Day && !config.engine_filename.is_empty() {
+            if !valid_name(&config.engine_filename)
+                || !config
+                    .engine_filename
+                    .to_ascii_lowercase()
+                    .ends_with(".exe")
+            {
+                return Err("engine_filename 必须是单个 EXE 文件名".to_owned());
+            }
+            config.engine_filename.clone()
+        } else {
+            format!("{stem}{}.exe", self.period.suffix())
+        };
+        let directories = discover(&root)?;
+        let mut names: BTreeSet<String> = directories.keys().cloned().collect();
+        if configured {
+            names.extend(
+                config
+                    .customers
+                    .iter()
+                    .filter_map(|value| value.get("name")?.as_str())
+                    .map(str::to_owned),
+            );
+        }
+        Ok(Deployment {
+            route: self,
+            root,
+            path,
+            engine,
+            config,
+            directories,
+            names: names.into_iter().collect(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct LauncherConfig {
+    #[serde(default)]
+    engine_filename: String,
+    #[serde(default)]
+    customers: Vec<Value>,
+    #[serde(default)]
+    platforms: Vec<Value>,
+    #[serde(default)]
+    defaults: Value,
+}
+
+enum ReadConfigError {
+    Missing,
+    Other(String),
+}
+
+impl ReadConfigError {
+    fn message(self, path: &Path) -> String {
+        match self {
+            Self::Missing => format!("缺少配置文件 {}", path.display()),
+            Self::Other(err) => format!("读取 {} 失败：{err}", path.display()),
+        }
+    }
+}
+
+fn read_config(path: &Path) -> Result<LauncherConfig, ReadConfigError> {
+    let text = fs::read_to_string(path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            ReadConfigError::Missing
+        } else {
+            ReadConfigError::Other(err.to_string())
+        }
+    })?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|err| ReadConfigError::Other(err.to_string()))
+}
+
+pub struct Deployment {
+    pub route: Route,
+    pub root: PathBuf,
+    pub path: PathBuf,
+    pub engine: String,
+    config: LauncherConfig,
+    directories: BTreeMap<String, PathBuf>,
+    pub names: Vec<String>,
+}
+
+pub enum SaveOutcome {
+    Saved(String),
+    Started(String),
+    StartFailed(String),
+}
+
+impl Deployment {
+    pub fn platforms(&self) -> &[Value] {
+        &self.config.platforms
+    }
+
+    pub fn validate_new_customer(&self, name: &str) -> Result<(), String> {
+        if !valid_name(name) {
+            return Err("请输入有效的客户目录名".to_owned());
+        }
+        let directories = discover(&self.root)?;
+        if self
+            .names
+            .iter()
+            .chain(directories.keys())
+            .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            return Err("该客户已存在，请从列表载入".to_owned());
+        }
+        match fs::symlink_metadata(self.root.join(name)) {
+            Ok(_) => Err("该客户目录已存在，请使用其他名称".to_owned()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("无法检查客户目录：{error}")),
+        }
+    }
+
+    pub fn customer_config_path(&self, name: &str) -> Result<PathBuf, String> {
+        let mut directories = discover(&self.root)?;
+        let directory = directories
+            .remove(name)
+            .unwrap_or_else(|| self.root.join(name));
+        Ok(directory.join(".env"))
+    }
+
+    pub fn load_customer(&self, name: &str) -> Result<(EnvFile, Vec<Task>), String> {
+        if !name.is_empty() && !valid_name(name) {
+            return Err("请输入有效的客户目录名".to_owned());
+        }
+        let mut env = if name.is_empty() {
+            EnvFile::default()
+        } else {
+            let directories = discover(&self.root)?;
+            if self.directories.contains_key(name) && !directories.contains_key(name) {
+                return Err("找不到已移除的客户目录".to_owned());
+            }
+            let path = directories
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| self.root.join(name));
+            if fs::symlink_metadata(&path).is_ok_and(|info| info.file_type().is_symlink()) {
+                return Err("客户目录不能是符号链接".to_owned());
+            }
+            EnvFile::read(&path.join(".env"))?
+        };
+        let customer = self
+            .config
+            .customers
+            .iter()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some(name));
+        let common = [
+            ("BITE_ID", "bite_id", ""),
+            ("MAX_ATTEMPTS", "max_attempts", "5"),
+            (
+                "WORKER_HEARTBEAT_SILENCE_SECONDS",
+                "worker_heartbeat_seconds",
+                "120",
+            ),
+            (
+                "BUSINESS_HEARTBEAT_SILENCE_SECONDS",
+                "business_heartbeat_seconds",
+                "180",
+            ),
+        ];
+        let daily = [
+            ("REPORT_READY_TIME", "report_ready_time", ""),
+            ("WORKER_COUNT", "worker_count", "1"),
+            ("KEEP_BROWSER_AFTER_RUN", "keep_browser_after_run", "false"),
+            ("TARGET_DATE_OFFSET_DAYS", "target_date_offset_days", "1"),
+            ("TIME_TYPE", "time_type", "日"),
+            ("COOKIE_DIR", "cookie_dir", ""),
+            ("TASK_URL", "task_url", ""),
+        ];
+        let backfill = [
+            ("BROWSER_TYPE", "browser_type", "bitbrowser"),
+            ("CDP_ADDRESS", "cdp_address", "127.0.0.1:9222"),
+            (
+                "BACKFILL_CDP_SESSION_LIFETIME_HOURS",
+                "cdp_session_lifetime_hours",
+                "3.5",
+            ),
+            ("BACKFILL_MAX_CDP_REBUILDS", "max_cdp_rebuilds", "5"),
+        ];
+        let fields: &[_] = if self.route.mode == Mode::Daily {
+            &daily
+        } else {
+            &backfill
+        };
+        for (key, property, fallback) in common.iter().chain(fields) {
+            if env.get(key).is_none() {
+                let value = customer
+                    .and_then(|item| item.get(property))
+                    .or_else(|| self.config.defaults.get(property));
+                let value = match value {
+                    Some(Value::String(value)) => value.clone(),
+                    Some(value @ (Value::Bool(_) | Value::Number(_))) => value.to_string(),
+                    _ => (*fallback).to_owned(),
+                };
+                env.set(key, &value);
+            }
+        }
+
+        let selected = customer
+            .and_then(|item| item.get("platforms"))
+            .and_then(Value::as_array);
+        let platforms: Vec<_> = self
+            .config
+            .platforms
+            .iter()
+            .filter(|platform| {
+                selected.is_some_and(|names| {
+                    platform
+                        .get("name")
+                        .is_some_and(|name| names.contains(name))
+                })
+            })
+            .collect();
+        if env.get(MARKERS).is_none()
+            && (self.route.mode == Mode::Daily || env.get(BACKFILL_PLATFORM_NAMES).is_none())
+        {
+            let markers: BTreeSet<_> = platforms
+                .iter()
+                .filter_map(|platform| platform.get("markers")?.as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            env.set(MARKERS, &serde_json::to_string(&markers).unwrap());
+            if self.route.mode == Mode::Backfill && !platforms.is_empty() {
+                let names: Vec<_> = platforms
+                    .iter()
+                    .filter_map(|platform| platform.get("name")?.as_str())
+                    .collect();
+                env.set(BACKFILL_PLATFORM_NAMES, &serde_json::to_string(&names).unwrap());
+            }
+        }
+        if self.route.mode == Mode::Daily && env.get("PLATFORMS").is_none() {
+            env.set("PLATFORMS", &serde_json::to_string(&platforms).unwrap());
+        }
+        let tasks = parse_tasks(self.route.mode, &env)?;
+        Ok((env, tasks))
+    }
+
+    pub fn save(&self, name: &str, env: &EnvFile, start: bool) -> Result<SaveOutcome, String> {
+        if !valid_name(name) {
+            return Err("客户名不能为空，且须符合 Windows 文件名规则".to_owned());
+        }
+        let dirs = discover(&self.root)?;
+        if self.directories.contains_key(name) && !dirs.contains_key(name) {
+            return Err("客户目录已移除，请重新加载入口".to_owned());
+        }
+        let dir = dirs
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| self.root.join(name));
+        match fs::symlink_metadata(&dir) {
+            Ok(info) if !info.is_dir() || info.file_type().is_symlink() => {
+                return Err("客户路径必须是部署目录内的普通目录".to_owned());
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&dir).map_err(|err| err.to_string())?
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+        let root = self.root.canonicalize().map_err(|err| err.to_string())?;
+        let dir = dir.canonicalize().map_err(|err| err.to_string())?;
+        if !dir.starts_with(&root) || dir == root {
+            return Err("客户目录超出部署范围".to_owned());
+        }
+        let target = dir.join(&self.engine);
+        let running = crate::engine::is_running(&target)?;
+        if start && running {
+            return Err("该客户的引擎正在运行".to_owned());
+        }
+        let source = root.join("_release").join(&self.engine);
+        let mut sync = None;
+        if !running {
+            match fs::File::open(&source) {
+                Ok(mut input) => {
+                    let mut temp =
+                        tempfile::NamedTempFile::new_in(&dir).map_err(|err| err.to_string())?;
+                    io::copy(&mut input, &mut temp).map_err(|err| err.to_string())?;
+                    sync = Some(temp);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound && !start => {}
+                Err(err) => return Err(format!("读取引擎 {} 失败：{err}", source.display())),
+            }
+        }
+        let env_path = dir.join(".env");
+        let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(|err| err.to_string())?;
+        temp.write_all(env.render().as_bytes())
+            .map_err(|err| err.to_string())?;
+        let detail = if let Some(engine) = sync {
+            engine
+                .persist(&target)
+                .map_err(|err| format!("同步引擎失败：{err}"))?;
+            "已同步引擎"
+        } else if running {
+            "运行中的引擎保持原版本"
+        } else {
+            "_release 尚无采集引擎"
+        };
+        temp.persist(&env_path)
+            .map_err(|err| format!("保存 .env 失败：{err}"))?;
+        if start {
+            return Ok(match crate::engine::launch(&target, &dir) {
+                Ok(()) => SaveOutcome::Started(format!("已保存并启动 · {name}")),
+                Err(err) => {
+                    SaveOutcome::StartFailed(format!("配置已保存 · 启动失败：{err}"))
+                }
+            });
+        }
+        Ok(SaveOutcome::Saved(format!("已保存 · {name} · {detail}")))
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && matches!(base.as_bytes()[3], b'1'..=b'9'));
+    !name.is_empty()
+        && !device
+        && !name.eq_ignore_ascii_case("_release")
+        && name.trim() == name
+        && !name.ends_with('.')
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || "<>:\"/\\|?*".contains(ch))
+}
+
+fn discover(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    fn walk(path: &Path, root: &Path, found: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
+        for entry in
+            fs::read_dir(path).map_err(|err| format!("扫描 {} 失败：{err}", path.display()))?
+        {
+            let entry = entry.map_err(|err| err.to_string())?;
+            if entry.file_type().map_err(|err| err.to_string())?.is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.eq_ignore_ascii_case("_release") {
+                    walk(&entry.path(), root, found)?;
+                }
+            }
+        }
+        if path != root && path.join(".env").is_file() {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if let Some(other) = found.insert(name.clone(), path.to_owned()) {
+                return Err(format!(
+                    "客户 {name} 重名：{} 与 {}",
+                    other.display(),
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut found = BTreeMap::new();
+    walk(root, root, &mut found)?;
+    Ok(found)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Task {
+    Daily {
+        card_id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_date_offset_days: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
+    },
+    Backfill {
+        card: u32,
+        start: NaiveDate,
+        end: NaiveDate,
+        #[serde(default = "default_chunk")]
+        chunk_days: u32,
+    },
+}
+
+fn default_chunk() -> u32 {
+    1
+}
+
+impl Task {
+    pub fn card(&self) -> u32 {
+        match self {
+            Self::Daily { card_id, .. } => *card_id,
+            Self::Backfill { card, .. } => *card,
+        }
+    }
+
+    pub fn validate(&self, mode: Mode) -> Result<(), String> {
+        let limit = match mode {
+            Mode::Daily => 2_147_483_647,
+            Mode::Backfill => 999_999_999,
+        };
+        if self.card() == 0 || self.card() > limit {
+            return Err(format!("卡片 ID 应在 1 至 {limit} 之间"));
+        }
+        match (mode, self) {
+            (
+                Mode::Daily,
+                Self::Daily {
+                    target_date_offset_days,
+                    ..
+                },
+            ) if target_date_offset_days.is_none_or(|days| days <= 365) => Ok(()),
+            (
+                Mode::Backfill,
+                Self::Backfill {
+                    start,
+                    end,
+                    chunk_days,
+                    ..
+                },
+            ) if start <= end && (1..=366).contains(chunk_days) => Ok(()),
+            _ => Err("请检查日期范围、偏移天数和区块天数".to_owned()),
+        }
+    }
+
+    pub fn same_slot(&self, other: &Self) -> bool {
+        match self {
+            Self::Daily { .. } => self.card() == other.card(),
+            Self::Backfill { .. } => self == other,
+        }
+    }
+}
+
+pub fn task_key(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Daily => "DAILY_TASKS",
+        Mode::Backfill => "TASKS_CONFIG",
+    }
+}
+
+pub fn parse_tasks(mode: Mode, env: &EnvFile) -> Result<Vec<Task>, String> {
+    let key = task_key(mode);
+    let tasks: Vec<Task> = serde_json::from_str(env.get(key).unwrap_or("[]"))
+        .map_err(|err| format!("{key} 格式错误：{err}"))?;
+    for task in &tasks {
+        task.validate(mode)?;
+    }
+    Ok(tasks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_launch_reports_the_persisted_config() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("backfill");
+        let release = root.join("_release");
+        fs::create_dir_all(&release).unwrap();
+        fs::write(
+            release.join("backfill_launcher_config.json"),
+            r#"{"engine_filename":"launcher-gpui-invalid-test.exe"}"#,
+        )
+        .unwrap();
+        fs::write(release.join("launcher-gpui-invalid-test.exe"), "fixture").unwrap();
+        let deployment = Route {
+            mode: Mode::Backfill,
+            period: Period::Day,
+        }
+        .load(parent.path())
+        .unwrap();
+        let mut env = EnvFile::default();
+        env.set("CUSTOMER_NAME", "fixture");
+
+        let outcome = deployment.save("fixture", &env, true).unwrap();
+
+        assert!(matches!(outcome, SaveOutcome::StartFailed(_)));
+        assert_eq!(
+            fs::read_to_string(root.join("fixture").join(".env")).unwrap(),
+            env.render(),
+        );
+    }
+}

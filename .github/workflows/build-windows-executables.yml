@@ -10,15 +10,13 @@ on:
       - "backfill_engine.py"
       - "backfill_engine_by_month.py"
       - "backfill_engine_by_week.py"
-      - "backfill_launcher.py"
-      - "backfill_launcher_config.example.json"
+      - "launcher-go/**"
+      - "launcher-gpui/**"
       - "browser_connector.py"
       - "daily_engine.py"
       - "daily_engine_by_month.py"
       - "daily_engine_by_week.py"
       - "daily_run_status.py"
-      - "dailyfill_launcher.py"
-      - "dailyfill_launcher_config.example.json"
       - "daily_notify_agent.py"
       - "github_info.py"
       - "auth_manager.py"
@@ -26,8 +24,6 @@ on:
       - "browser_manager.py"
       - "slider_motion_tools.py"
       - "task_ledger.py"
-      - "sync_backfill_engine.bat"
-      - "sync_daily_engine.bat"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/build-windows-executables.yml"
@@ -72,13 +68,11 @@ jobs:
           backfill_engine.py
           backfill_engine_by_month.py
           backfill_engine_by_week.py
-          backfill_launcher.py
           browser_connector.py
           daily_engine.py
           daily_engine_by_month.py
           daily_engine_by_week.py
           daily_run_status.py
-          dailyfill_launcher.py
           daily_notify_agent.py
           github_info.py
           auth_manager.py
@@ -146,39 +140,6 @@ jobs:
           --name daily_notify_agent
           daily_notify_agent.py
 
-      - name: Build Backfill Launcher EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --noconsole
-          --name backfill_launcher
-          backfill_launcher.py
-
-      - name: Build Dailyfill Launcher EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --noconsole
-          --name dailyfill_launcher
-          dailyfill_launcher.py
-
-      - name: Prepare launcher packages
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path backfill-deployment-package\backfill\_release -Force
-          Copy-Item dist\backfill_launcher.exe backfill-deployment-package\
-          Copy-Item dist\backfill_engine.exe backfill-deployment-package\backfill\_release\
-          Copy-Item backfill_launcher_config.example.json backfill-deployment-package\backfill\_release\backfill_launcher_config.json
-          Copy-Item sync_backfill_engine.bat backfill-deployment-package\backfill\sync_backfill_engine.bat
-
-          New-Item -ItemType Directory -Path dailyfill-deployment-package\dailyfill\_release -Force
-          Copy-Item dist\dailyfill_launcher.exe dailyfill-deployment-package\
-          Copy-Item dist\daily_engine.exe dailyfill-deployment-package\dailyfill\_release\
-          Copy-Item dailyfill_launcher_config.example.json dailyfill-deployment-package\dailyfill\_release\dailyfill_launcher_config.json
-          Copy-Item sync_daily_engine.bat dailyfill-deployment-package\dailyfill\sync_daily_engine.bat
-
       - name: Upload Backfill EXE
         uses: actions/upload-artifact@v7
         with:
@@ -235,18 +196,43 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Backfill deployment package
+  build-launchers:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: launcher-go/go.sum
+
+      - name: Install Windows cross-compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Build Fyne launcher
+        run: sh launcher-go/build-windows.sh
+
+      - name: Upload Fyne launcher
         uses: actions/upload-artifact@v7
         with:
-          name: backfill-deployment-windows
-          path: backfill-deployment-package/
+          name: launcher-fyne-windows
+          path: launcher-go/dist/windows/Launcher.exe
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Dailyfill deployment package
+      - name: Build GPUI launcher
+        run: sh launcher-gpui/build-windows.sh
+
+      - name: Upload GPUI launcher
         uses: actions/upload-artifact@v7
         with:
-          name: dailyfill-deployment-windows
-          path: dailyfill-deployment-package/
+          name: launcher-gpui-windows
+          path: launcher-gpui/dist/windows/Launcher GPUI.exe
           if-no-files-found: error
           retention-days: 30

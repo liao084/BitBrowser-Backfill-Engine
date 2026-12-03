@@ -46,6 +46,34 @@
             "markers": [
                 "sycm.1688.com"
             ]
+        },
+        {
+            "name": "天猫超市后台",
+            "markers": []
+        },
+        {
+            "name": "千牛工作台",
+            "markers": []
+        },
+        {
+            "name": "抖店主动登录",
+            "markers": []
+        },
+        {
+            "name": "拼多多商家后台",
+            "markers": []
+        },
+        {
+            "name": "快手小店",
+            "markers": []
+        },
+        {
+            "name": "热度云",
+            "markers": []
+        },
+        {
+            "name": "鲸钻客",
+            "markers": []
         }
     ],
     "defaults": {

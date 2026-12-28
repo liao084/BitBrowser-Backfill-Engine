@@ -24,7 +24,14 @@ impl Mode {
         }
     }
 
-    fn folder(self) -> &'static str {
+    pub fn max_card_id(self) -> u32 {
+        match self {
+            Self::Daily => 2_147_483_647,
+            Self::Backfill => 999_999_999,
+        }
+    }
+
+    pub fn folder(self) -> &'static str {
         match self {
             Self::Daily => "dailyfill",
             Self::Backfill => "backfill",
@@ -37,24 +44,26 @@ pub enum Period {
     Day,
     Week,
     Month,
+    Last7,
+    Last30,
 }
 
 impl Period {
-    pub const ALL: [Self; 3] = [Self::Day, Self::Week, Self::Month];
+    pub const ALL: [Self; 5] = [
+        Self::Day,
+        Self::Week,
+        Self::Month,
+        Self::Last7,
+        Self::Last30,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Day => "日度",
-            Self::Week => "周度",
-            Self::Month => "月度",
-        }
-    }
-
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Day => "",
-            Self::Week => "_by_week",
-            Self::Month => "_by_month",
+            Self::Day => "日",
+            Self::Week => "周",
+            Self::Month => "月",
+            Self::Last7 => "近7天",
+            Self::Last30 => "近30天",
         }
     }
 
@@ -65,11 +74,11 @@ impl Period {
                 let yesterday = today.pred_opt().unwrap();
                 (yesterday, yesterday)
             }
-            Self::Week => {
+            Self::Week | Self::Last7 => {
                 let monday = today - Days::new(today.weekday().num_days_from_monday().into());
                 (monday - Days::new(7), monday - Days::new(1))
             }
-            Self::Month => {
+            Self::Month | Self::Last30 => {
                 let end = today.with_day(1).unwrap().pred_opt().unwrap();
                 (end.with_day(1).unwrap(), end)
             }
@@ -78,7 +87,9 @@ impl Period {
 
     pub fn range_text(self) -> String {
         let (start, end) = self.complete_range();
-        if start == end {
+        if matches!(self, Self::Last7 | Self::Last30) {
+            format!("{end} · 锚点")
+        } else if start == end {
             start.to_string()
         } else {
             format!("{start} 至 {end}")
@@ -89,42 +100,70 @@ impl Period {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Route {
     pub mode: Mode,
-    pub period: Period,
+    pub directory: Directory,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Directory {
+    Main,
+    Weekly,
+    Monthly,
 }
 
 impl Route {
+    pub fn root(self, parent: &Path) -> PathBuf {
+        let suffix = match self.directory {
+            Directory::Main => "",
+            Directory::Weekly => "_by_week",
+            Directory::Monthly => "_by_month",
+        };
+        parent.join(format!("{}{suffix}", self.mode.folder()))
+    }
+
+    pub fn period(self, env: &EnvFile) -> Result<Period, String> {
+        if let Some(mode) = env.get("RUN_MODE").filter(|m| !m.is_empty()) {
+            if mode != self.mode.folder() {
+                return Err(format!("RUN_MODE 与当前目录不匹配，请检查 {mode} 配置"));
+            }
+        } else {
+            // 旧专用入口曾忽略模板默认的日维度。
+            match self.directory {
+                Directory::Weekly => return Ok(Period::Week),
+                Directory::Monthly => return Ok(Period::Month),
+                Directory::Main => {}
+            }
+        }
+        let label = env
+            .get("TIME_TYPE")
+            .filter(|s| !s.is_empty())
+            .unwrap_or("日");
+        Period::ALL
+            .into_iter()
+            .find(|p| p.label() == label)
+            .ok_or_else(|| "TIME_TYPE 应为日、周、月、近7天或近30天".into())
+    }
+
+    pub fn configure(self, period: Period, env: &mut EnvFile) {
+        env.set("RUN_MODE", self.mode.folder());
+        env.set("TIME_TYPE", period.label());
+    }
+
     pub fn load(self, parent: &Path) -> Result<Deployment, String> {
         let base = self.mode.folder();
-        let root = parent.join(format!("{base}{}", self.period.suffix()));
+        let root = self.root(parent);
         let filename = format!("{base}_launcher_config.json");
         let local_path = root.join("_release").join(&filename);
         let base_path = parent.join(base).join("_release").join(filename);
         let (config, configured, path) = match read_config(&local_path) {
             Ok(config) => (config, true, local_path),
-            Err(ReadConfigError::Missing) if self.period != Period::Day => (
+            Err(ReadConfigError::Missing) if self.directory != Directory::Main => (
                 read_config(&base_path).map_err(|err| err.message(&base_path))?,
                 false,
                 base_path,
             ),
             Err(err) => return Err(err.message(&local_path)),
         };
-        let stem = match self.mode {
-            Mode::Daily => "daily_engine",
-            Mode::Backfill => "backfill_engine",
-        };
-        let engine = if self.period == Period::Day && !config.engine_filename.is_empty() {
-            if !valid_name(&config.engine_filename)
-                || !config
-                    .engine_filename
-                    .to_ascii_lowercase()
-                    .ends_with(".exe")
-            {
-                return Err("engine_filename 必须是单个 EXE 文件名".to_owned());
-            }
-            config.engine_filename.clone()
-        } else {
-            format!("{stem}{}.exe", self.period.suffix())
-        };
+        let engine = "collector.exe".to_owned();
         let directories = discover(&root)?;
         let mut names: BTreeSet<String> = directories.keys().cloned().collect();
         if configured {
@@ -150,8 +189,6 @@ impl Route {
 
 #[derive(Deserialize)]
 struct LauncherConfig {
-    #[serde(default)]
-    engine_filename: String,
     #[serde(default)]
     customers: Vec<Value>,
     #[serde(default)]
@@ -261,6 +298,7 @@ impl Deployment {
             .iter()
             .find(|item| item.get("name").and_then(Value::as_str) == Some(name));
         let common = [
+            ("TIME_TYPE", "time_type", "日"),
             ("BITE_ID", "bite_id", ""),
             ("MAX_ATTEMPTS", "max_attempts", "5"),
             (
@@ -279,7 +317,6 @@ impl Deployment {
             ("WORKER_COUNT", "worker_count", "1"),
             ("KEEP_BROWSER_AFTER_RUN", "keep_browser_after_run", "false"),
             ("TARGET_DATE_OFFSET_DAYS", "target_date_offset_days", "1"),
-            ("TIME_TYPE", "time_type", "日"),
             ("COOKIE_DIR", "cookie_dir", ""),
             ("TASK_URL", "task_url", ""),
         ];
@@ -342,7 +379,10 @@ impl Deployment {
                     .iter()
                     .filter_map(|platform| platform.get("name")?.as_str())
                     .collect();
-                env.set(BACKFILL_PLATFORM_NAMES, &serde_json::to_string(&names).unwrap());
+                env.set(
+                    BACKFILL_PLATFORM_NAMES,
+                    &serde_json::to_string(&names).unwrap(),
+                );
             }
         }
         if self.route.mode == Mode::Daily && env.get("PLATFORMS").is_none() {
@@ -353,6 +393,12 @@ impl Deployment {
     }
 
     pub fn save(&self, name: &str, env: &EnvFile, start: bool) -> Result<SaveOutcome, String> {
+        self.route.period(env)?;
+        if env.get("RUN_MODE").is_none_or(str::is_empty)
+            || env.get("TIME_TYPE").is_none_or(str::is_empty)
+        {
+            return Err("请先设置采集模式和时间维度".into());
+        }
         if !valid_name(name) {
             return Err("客户名不能为空，且须符合 Windows 文件名规则".to_owned());
         }
@@ -384,7 +430,17 @@ impl Deployment {
         if start && running {
             return Err("该客户的引擎正在运行".to_owned());
         }
-        let source = root.join("_release").join(&self.engine);
+        let shared = self
+            .root
+            .parent()
+            .unwrap()
+            .join("_release")
+            .join(&self.engine);
+        let source = if shared.try_exists().map_err(|e| e.to_string())? {
+            shared
+        } else {
+            root.join("_release").join(&self.engine)
+        };
         let mut sync = None;
         if !running {
             match fs::File::open(&source) {
@@ -417,9 +473,7 @@ impl Deployment {
         if start {
             return Ok(match crate::engine::launch(&target, &dir) {
                 Ok(()) => SaveOutcome::Started(format!("已保存并启动 · {name}")),
-                Err(err) => {
-                    SaveOutcome::StartFailed(format!("配置已保存 · 启动失败：{err}"))
-                }
+                Err(err) => SaveOutcome::StartFailed(format!("配置已保存 · 启动失败：{err}")),
             });
         }
         Ok(SaveOutcome::Saved(format!("已保存 · {name} · {detail}")))
@@ -508,10 +562,7 @@ impl Task {
     }
 
     pub fn validate(&self, mode: Mode) -> Result<(), String> {
-        let limit = match mode {
-            Mode::Daily => 2_147_483_647,
-            Mode::Backfill => 999_999_999,
-        };
+        let limit = mode.max_card_id();
         if self.card() == 0 || self.card() > limit {
             return Err(format!("卡片 ID 应在 1 至 {limit} 之间"));
         }
@@ -566,6 +617,126 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_modes_write_and_reload_one_collector() {
+        let parent = tempfile::tempdir().unwrap();
+        let shared = parent.path().join("_release");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("collector.exe"), "fixture").unwrap();
+        for mode in Mode::ALL {
+            let root = parent.path().join(mode.folder());
+            let release = root.join("_release");
+            fs::create_dir_all(&release).unwrap();
+            fs::write(
+                release.join(format!("{}_launcher_config.json", mode.folder())),
+                r#"{"engine_filename":"retired.exe"}"#,
+            )
+            .unwrap();
+            let route = Route {
+                mode,
+                directory: Directory::Main,
+            };
+            let deployment = route.load(parent.path()).unwrap();
+            let (mut env, _) = deployment.load_customer("demo").unwrap();
+            env.set("EXTRA", "preserved");
+            env.set(
+                task_key(mode),
+                if mode == Mode::Daily {
+                    r#"[{"card_id":101,"target_date_offset_days":2}]"#
+                } else {
+                    r#"[{"card":101,"start":"2024-01-01","end":"2024-10-31","chunk_days":7}]"#
+                },
+            );
+            for period in Period::ALL {
+                route.configure(period, &mut env);
+                deployment.save("demo", &env, false).unwrap();
+                let (saved, tasks) = deployment.load_customer("demo").unwrap();
+                assert_eq!(saved.get("RUN_MODE"), Some(mode.folder()));
+                assert_eq!(saved.get("TIME_TYPE"), Some(period.label()));
+                assert_eq!(saved.get("EXTRA"), Some("preserved"));
+                assert_eq!(saved.get("MAX_ATTEMPTS"), Some("5"));
+                assert_eq!(route.period(&saved).unwrap(), period);
+                assert_eq!(tasks[0].card(), 101);
+                assert_eq!(
+                    fs::read(root.join("demo/collector.exe")).unwrap(),
+                    b"fixture"
+                );
+                assert!(!root.join("demo/retired.exe").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn rolling_backfill_keeps_explicit_bounds() {
+        let route = Route {
+            mode: Mode::Backfill,
+            directory: Directory::Main,
+        };
+        for period in [Period::Last7, Period::Last30] {
+            let mut env = EnvFile::default();
+            route.configure(period, &mut env);
+            for (start, end) in [
+                ("2026-12-21", "2026-12-27"),
+                ("2024-02-29", "2024-02-29"),
+                ("2024-02-28", "2024-03-01"),
+            ] {
+                let payload =
+                    serde_json::json!([{"card":9,"start":start,"end":end,"chunk_days":7}]);
+                env.set("TASKS_CONFIG", &payload.to_string());
+                let saved = EnvFile::parse(&env.render()).unwrap();
+                let tasks = parse_tasks(route.mode, &saved).unwrap();
+                assert_eq!(serde_json::to_value(tasks).unwrap(), payload);
+                assert_eq!(route.period(&saved).unwrap(), period);
+            }
+            env.set(
+                "TASKS_CONFIG",
+                r#"[{"card":9,"start":"2026-12-27","end":"2026-12-21"}]"#,
+            );
+            assert!(parse_tasks(route.mode, &env).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_directory_only_defaults_once() {
+        for (directory, period) in [
+            (Directory::Weekly, Period::Week),
+            (Directory::Monthly, Period::Month),
+        ] {
+            let route = Route {
+                mode: Mode::Daily,
+                directory,
+            };
+            let mut env = EnvFile::parse("TIME_TYPE=日").unwrap();
+            assert_eq!(route.period(&env).unwrap(), period);
+            route.configure(Period::Last7, &mut env);
+            assert_eq!(route.period(&env).unwrap(), Period::Last7);
+            env.set("RUN_MODE", "backfill");
+            assert!(route.period(&env).is_err());
+        }
+    }
+
+    #[test]
+    fn missing_release_does_not_overwrite_existing_config_on_start() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("dailyfill");
+        fs::create_dir_all(root.join("_release")).unwrap();
+        fs::create_dir(root.join("demo")).unwrap();
+        fs::write(root.join("_release/dailyfill_launcher_config.json"), "{}").unwrap();
+        fs::write(root.join("demo/.env"), "CUSTOM=original").unwrap();
+        let route = Route {
+            mode: Mode::Daily,
+            directory: Directory::Main,
+        };
+        let deployment = route.load(parent.path()).unwrap();
+        let mut env = EnvFile::default();
+        route.configure(Period::Last30, &mut env);
+        assert!(deployment.save("demo", &env, true).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("demo/.env")).unwrap(),
+            "CUSTOM=original"
+        );
+    }
+
+    #[test]
     fn failed_launch_reports_the_persisted_config() {
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join("backfill");
@@ -576,14 +747,15 @@ mod tests {
             r#"{"engine_filename":"launcher-gpui-invalid-test.exe"}"#,
         )
         .unwrap();
-        fs::write(release.join("launcher-gpui-invalid-test.exe"), "fixture").unwrap();
+        fs::write(release.join("collector.exe"), "fixture").unwrap();
         let deployment = Route {
             mode: Mode::Backfill,
-            period: Period::Day,
+            directory: Directory::Main,
         }
         .load(parent.path())
         .unwrap();
         let mut env = EnvFile::default();
+        deployment.route.configure(Period::Day, &mut env);
         env.set("CUSTOMER_NAME", "fixture");
 
         let outcome = deployment.save("fixture", &env, true).unwrap();

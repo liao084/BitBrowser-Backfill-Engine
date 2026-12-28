@@ -5,17 +5,11 @@
 import asyncio
 import json
 import os
-import sys
 import time
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
-
-# 必须在导入 backfill_engine 前指定，避免 daily 日志写入历史补采日志。
-os.environ.setdefault("RPA_LOG_FILENAME", "daily_run.log")
-# daily-mode 默认只写日志文件；即使源码从终端运行也不输出控制台日志。
-os.environ.setdefault("RPA_CONSOLE_LOGGING", "0")
 
 from dotenv import load_dotenv
 from playwright.async_api import BrowserContext, Page, async_playwright
@@ -25,12 +19,11 @@ from backfill_engine import (
     BackfillEngine,
     TaskPageInitializationError,
     logger,
-    log_path,
     runtime_dir,
 )
 from browser_manager import BitBrowserManager
 from daily_run_status import DailyRunStatus
-from github_info import GIT_SHA
+from collection_dates import TIME_TYPES, daily_target
 from task_ledger import TaskLedger
 
 
@@ -38,13 +31,6 @@ DEFAULT_TASK_URL = (
     "https://datatoolcenter.com/web/dateCenter.html?"
     "activeName=selfitemkeyShop&menuplat=%E5%B7%A5%E4%BD%9C%E5%8F%B0"
 )
-TIME_TYPE_INDEX = {
-    "日": 0,
-    "周": 1,
-    "近7天": 2,
-    "近30天": 3,
-    "月": 4,
-}
 
 
 def _format_duration(seconds: float) -> str:
@@ -149,6 +135,8 @@ def _validate_date(value: str, name: str) -> str:
 
 def load_daily_runtime_config(
     env_path: Optional[Path] = None,
+    *,
+    time_type: str | None = None,
 ) -> DailyRuntimeConfig:
     """从源码或 EXE 同目录读取并严格校验 daily-mode 配置。"""
     config_path = Path(env_path) if env_path else runtime_dir / ".env"
@@ -158,7 +146,7 @@ def load_daily_runtime_config(
         )
 
     # 部署时以 EXE 同目录文件为准，避免机器上遗留的同名系统环境变量覆盖客户配置。
-    load_dotenv(config_path, override=True)
+    load_dotenv(config_path, override=True, encoding="utf-8-sig")
 
     daily_tasks_raw = _load_json_list_env("DAILY_TASKS")
     if not daily_tasks_raw or not all(
@@ -207,9 +195,10 @@ def load_daily_runtime_config(
     target_date = (
         _validate_date(target_date_raw, "TARGET_DATE") if target_date_raw else None
     )
-    time_type = (os.getenv("TIME_TYPE") or "").strip() or "日"
-    if time_type not in TIME_TYPE_INDEX:
-        raise ValueError("TIME_TYPE 仅支持：" + "、".join(TIME_TYPE_INDEX))
+    if time_type is None:
+        time_type = (os.getenv("TIME_TYPE") or "").strip() or "日"
+    if time_type not in TIME_TYPES:
+        raise ValueError("TIME_TYPE 仅支持：" + "、".join(TIME_TYPES))
     task_url = (os.getenv("TASK_URL") or DEFAULT_TASK_URL).strip()
     if not task_url:
         raise ValueError("TASK_URL 不能为空")
@@ -266,22 +255,17 @@ class DailyEngine(BackfillEngine):
         super().__init__(
             bite_id,
             gc_page_url_markers=list(gc_page_url_markers),
+            time_type=time_type,
+            max_attempts=max_attempts,
             worker_heartbeat_silence_seconds=(worker_heartbeat_silence_seconds),
             business_heartbeat_silence_seconds=(business_heartbeat_silence_seconds),
         )
         if worker_count <= 0:
             raise ValueError("worker_count 必须大于 0")
-        if max_attempts <= 0:
-            raise ValueError("max_attempts 必须大于 0")
         if target_date_offset_days < 0:
             raise ValueError("target_date_offset_days 不能小于 0")
-        if time_type not in TIME_TYPE_INDEX:
-            raise ValueError("time_type 仅支持：" + "、".join(TIME_TYPE_INDEX))
-
         self.worker_count = worker_count
-        self.max_attempts = max_attempts
         self.target_date_offset_days = target_date_offset_days
-        self.time_type = time_type
         self.cookie_dir = Path(cookie_dir) if cookie_dir else runtime_dir / "COOKIE"
         self.task_url = task_url
         self.keep_browser_after_run = keep_browser_after_run
@@ -293,26 +277,15 @@ class DailyEngine(BackfillEngine):
         tasks_config: Sequence[Dict[str, Any]],
         target_date: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """每张卡片只生成一个单日任务；重复卡片配置自动去重。"""
+        """只有日度使用指定日期或偏移。其他维度锁定本轮的上个完整周期。"""
         tasks: List[Dict[str, Any]] = []
         seen_task_ids = set()
+        today = date.today()
         for config in tasks_config:
             card_id = int(config["card_id"])
-            if config.get("date"):
-                task_date = str(config["date"])
-            elif target_date is not None:
-                task_date = target_date
-            else:
-                task_offset = int(
-                    config.get(
-                        "target_date_offset_days",
-                        self.target_date_offset_days,
-                    )
-                )
-                task_date = (date.today() - timedelta(days=task_offset)).strftime(
-                    "%Y-%m-%d"
-                )
-            task_id = f"card-{card_id}_{task_date}"
+            task_id, task_date, end_date = daily_target(
+                config, self.time_type, today, target_date, self.target_date_offset_days
+            )
             if task_id in seen_task_ids:
                 logger.warning(f"检测到重复每日任务 {task_id}，已跳过。")
                 continue
@@ -324,7 +297,7 @@ class DailyEngine(BackfillEngine):
                     # 这里承载的已经是数仓唯一任务 ID，而不是页面顺序。
                     "card": card_id,
                     "start": task_date,
-                    "end": task_date,
+                    "end": end_date,
                     "attempt": 1,
                     "missing_count": None,
                     "detail_missing_categories": None,
@@ -364,26 +337,7 @@ class DailyEngine(BackfillEngine):
                 f"✓ Worker-页面-{index + 1} 已完成 datatoolcenter 自动登录和稳定性检查。"
             )
 
-            if self.time_type != "日":
-                dimension_buttons = page.locator("span.el-radio-button__inner:visible")
-                dimension_count = await dimension_buttons.count()
-                if dimension_count != len(TIME_TYPE_INDEX):
-                    raise RuntimeError(
-                        "时间维度按钮预期找到 "
-                        f"{len(TIME_TYPE_INDEX)} 个，实际找到 {dimension_count} 个"
-                    )
-
-                logger.info(
-                    f"Worker-页面-{index + 1} 正在切换时间维度为【{self.time_type}】。"
-                )
-                await dimension_buttons.nth(TIME_TYPE_INDEX[self.time_type]).click(
-                    timeout=15000
-                )
-                await ready_card.click(trial=True, timeout=90000)
-                logger.info(
-                    f"✓ Worker-页面-{index + 1} 已切换到"
-                    f"【{self.time_type}】维度，任务列表加载完成。"
-                )
+            await self._select_time_type(page)
             return page
         except Exception as error:
             logger.error(f"Worker-页面-{index + 1} 打开失败: {error}")
@@ -761,8 +715,7 @@ class DailyEngine(BackfillEngine):
                             )
 
                     logger.info(
-                        f"Worker 已稳定，本轮 Daily 任务账本已重置: {ledger.path}；"
-                        f"日志继续追加到: {log_path}"
+                        f"Worker 已稳定，本轮 Daily 任务账本已重置: {ledger.path}"
                     )
 
                     error_toast_monitors = [
@@ -825,17 +778,8 @@ class DailyEngine(BackfillEngine):
                     logger.exception(f"无法把 Daily 运行状态更新为 finished: {error}")
 
 
-if __name__ == "__main__":
-    logger.info(
-        "程序版本: app=daily_engine, git_sha=%s",
-        GIT_SHA,
-    )
-    try:
-        config = load_daily_runtime_config()
-    except (OSError, ValueError) as error:
-        logger.error(f"daily-mode 运行配置加载失败: {error}")
-        sys.exit(1)
-
+def run_from_env(time_type: str) -> int:
+    config = load_daily_runtime_config(time_type=time_type)
     engine = DailyEngine(
         bite_id=config.bite_id,
         gc_page_url_markers=config.gc_page_url_markers,
@@ -856,4 +800,4 @@ if __name__ == "__main__":
             target_date=config.target_date,
         )
     )
-    sys.exit(0 if success else 1)
+    return 0 if success else 1

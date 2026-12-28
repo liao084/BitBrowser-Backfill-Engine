@@ -15,7 +15,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Dict, Optional, List, Tuple, TypeVar
 
@@ -24,6 +24,7 @@ from playwright.async_api import (
     Browser,
     BrowserContext,
     ElementHandle,
+    Error as PlaywrightError,
     Locator,
     Page,
     TimeoutError as PlaywrightTimeoutError,
@@ -37,7 +38,7 @@ from browser_connector import (
     get_cdp_browser_identity,
     normalize_cdp_address,
 )
-from github_info import GIT_SHA
+from collection_dates import TIME_TYPES, backfill_periods, inject_week_dates
 from slider_motion_tools import solve_closed_shadow_slider
 from task_ledger import TaskLedger
 
@@ -100,37 +101,10 @@ class CdpSessionResult:
     queue_completed: bool = False
 
 
-# 配置全局日志（同时输出到控制台和本地文件）
-log_formatter = logging.Formatter(
-    "%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
-)
 logger = logging.getLogger("BackfillEngine")
-logger.setLevel(logging.INFO)
-
-# 1. 默认输出到控制台；daily-mode 可在导入本模块前通过环境变量关闭。
-console_logging_enabled = os.environ.get("RPA_CONSOLE_LOGGING", "1").lower() not in {
-    "0",
-    "false",
-    "no",
-}
-if console_logging_enabled and sys.stderr is not None:
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(log_formatter)
-    logger.addHandler(console_handler)
-
-# 2. 输出到本地文件：打包后位于 exe 同目录，源码运行时位于脚本同目录。
 runtime_dir = (
-    Path(sys.executable).resolve().parent
-    if getattr(sys, "frozen", False)
-    else Path(__file__).resolve().parent
+    Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 )
-log_path = runtime_dir / os.environ.get("RPA_LOG_FILENAME", "backfill_run.log")
-try:
-    file_handler = logging.FileHandler(log_path, encoding="utf-8")
-    file_handler.setFormatter(log_formatter)
-    logger.addHandler(file_handler)
-except Exception as e:
-    print(f"无法创建日志文件 {log_path}: {e}")
 
 
 class BackfillEngine:
@@ -147,7 +121,11 @@ class BackfillEngine:
         max_attempts: int = 5,
         cdp_session_lifetime_hours: float = 3.5,
         max_cdp_rebuilds: int = 5,
+        time_type: str = "日",
     ):
+        if time_type not in TIME_TYPES:
+            raise ValueError("TIME_TYPE 仅支持 " + "、".join(TIME_TYPES))
+        self.time_type = time_type
         self.bt_url = "http://127.0.0.1:54345"
         self.bite_id = bite_id
         if browser_connector is None:
@@ -771,6 +749,10 @@ class BackfillEngine:
         current_date = datetime.strptime(start_date_str, fmt)
         end_date = datetime.strptime(end_date_str, fmt)
 
+        if current_date > end_date:
+            raise ValueError("补采开始日期不能晚于结束日期")
+        if type(chunk_days) is not int or chunk_days <= 0:
+            raise ValueError("日度补采 chunk_days 必须是正整数")
         chunks = []
         while current_date <= end_date:
             chunk_end = current_date + timedelta(days=chunk_days - 1)
@@ -1013,6 +995,9 @@ class BackfillEngine:
         """
         日期注入逻辑：通过模拟真实的物理键盘事件，确保触发 Vue 框架的数据双向绑定。
         """
+        if self.time_type == "周":
+            await inject_week_dates(self, page, start_date, end_date, worker_id)
+            return
         logger.info(f"Worker-{worker_id} 开始注入采集区间: {start_date} 至 {end_date}")
         try:
             primary_drawer = self._primary_drawer(page)
@@ -1410,13 +1395,33 @@ class BackfillEngine:
         tasks: List[Dict[str, Any]] = []
         seen_task_ids = set()
 
-        for config in tasks_list:
-            card = int(config.get("card", config.get("task_card_index", 1)))
-            date_chunks = self.generate_date_chunks(
-                config["start"],
-                config["end"],
-                config.get("chunk_days", 3),
-            )
+        today = date.today()
+        for index, config in enumerate(tasks_list, start=1):
+            try:
+                card = int(config.get("card", config.get("task_card_index", 1)))
+                if card <= 0:
+                    raise ValueError("card 必须大于 0")
+                start, end = config["start"], config["end"]
+                if self.time_type == "日":
+                    date_chunks = self.generate_date_chunks(
+                        start, end, config.get("chunk_days", 3)
+                    )
+                else:
+                    date_chunks = backfill_periods(
+                        self.time_type,
+                        date.fromisoformat(start),
+                        date.fromisoformat(end),
+                        today,
+                    )
+                    if not date_chunks:
+                        logger.warning(
+                            "卡片 %s 在 %s 至 %s 内没有完整可采周期，已跳过。",
+                            card,
+                            start,
+                            end,
+                        )
+            except (KeyError, ValueError, TypeError, OverflowError) as exc:
+                raise ValueError(f"TASKS_CONFIG 第 {index} 项无效: {exc}") from exc
             for start_date, end_date in date_chunks:
                 task_id = f"card-{card}_{start_date}_{end_date}"
                 if task_id in seen_task_ids:
@@ -1953,6 +1958,21 @@ class BackfillEngine:
             queue_completed=queue_completed,
         )
 
+    async def _select_time_type(self, page: Page) -> None:
+        """新建和接管的任务页都按实际按钮文字选择维度，不依赖固定顺序。"""
+        buttons = page.locator("span.el-radio-button__inner:visible")
+        await buttons.first.wait_for(state="visible", timeout=15000)
+        selected = buttons.filter(
+            has_text=re.compile(rf"^\s*{re.escape(self.time_type)}\s*$")
+        )
+        if await selected.count() != 1:
+            raise RuntimeError(f"无法唯一定位时间维度【{self.time_type}】")
+        logger.info("正在切换时间维度为【%s】。", self.time_type)
+        await selected.click(timeout=15000)
+        await page.locator("div.workTool_page_card_test_dataCard:visible").first.click(
+            trial=True, timeout=90000
+        )
+
     async def _run_cdp_session(
         self,
         browser: Browser,
@@ -1973,9 +1993,20 @@ class BackfillEngine:
             for existing_page in context.pages:
                 self._on_new_page(existing_page)
 
-            worker_pages = [
-                page for page in context.pages if "datatoolcenter" in page.url
-            ]
+            worker_pages = []
+            for page in context.pages:
+                if "datatoolcenter" not in page.url:
+                    continue
+                try:
+                    await self._select_time_type(page)
+                except (PlaywrightError, RuntimeError) as error:
+                    logger.error(
+                        "补采页面无法切换到【%s】，不分配任务: %s",
+                        self.time_type,
+                        error,
+                    )
+                    continue
+                worker_pages.append(page)
             if not worker_pages:
                 logger.error(
                     "当前 CDP 会话未找到 datatoolcenter Worker 页面，停止运行。"
@@ -2113,7 +2144,7 @@ class BackfillEngine:
         for task in initial_tasks:
             task_queue.put_nowait(task)
         logger.info(
-            f"本轮任务账本已重置: {ledger.path}；日志继续追加到: {log_path}；"
+            f"本轮任务账本已重置: {ledger.path}；"
             f"持久化内存队列已装入 {len(initial_tasks)} 个任务。"
         )
 
@@ -2298,7 +2329,7 @@ def load_runtime_config() -> BackfillRuntimeConfig:
             f"未找到运行配置 {env_path}；请复制 backfill.env.example 为 .env 后填写。"
         )
 
-    load_dotenv(env_path)
+    load_dotenv(env_path, encoding="utf-8-sig")
     browser_type = (os.getenv("BROWSER_TYPE") or "bitbrowser").strip().lower()
     if browser_type not in {"bitbrowser", "external_cdp"}:
         raise ValueError(".env 中的 BROWSER_TYPE 只能是 bitbrowser 或 external_cdp")
@@ -2364,17 +2395,8 @@ def load_runtime_config() -> BackfillRuntimeConfig:
     )
 
 
-if __name__ == "__main__":
-    logger.info(
-        "程序版本: app=backfill_engine, git_sha=%s",
-        GIT_SHA,
-    )
-    try:
-        config = load_runtime_config()
-    except (OSError, ValueError) as error:
-        logger.error(f"运行配置加载失败: {error}")
-        sys.exit(1)
-
+def run_from_env(time_type: str) -> int:
+    config = load_runtime_config()
     if config.browser_type == "bitbrowser":
         browser_connector: BrowserConnector = BitBrowserConnector(config.bite_id or "")
     else:
@@ -2387,7 +2409,10 @@ if __name__ == "__main__":
         worker_heartbeat_silence_seconds=(config.worker_heartbeat_silence_seconds),
         business_heartbeat_silence_seconds=(config.business_heartbeat_silence_seconds),
         max_attempts=config.max_attempts,
+        time_type=time_type,
         cdp_session_lifetime_hours=config.cdp_session_lifetime_hours,
         max_cdp_rebuilds=config.max_cdp_rebuilds,
     )
     asyncio.run(engine.run(config.tasks_config))
+
+    return 0

@@ -7,27 +7,11 @@ on:
     branches:
       - main
     paths:
-      - "backfill_engine.py"
-      - "backfill_engine_by_month.py"
-      - "backfill_engine_by_week.py"
-      - "backfill_launcher.py"
-      - "backfill_launcher_config.example.json"
-      - "browser_connector.py"
-      - "daily_engine.py"
-      - "daily_engine_by_month.py"
-      - "daily_engine_by_week.py"
-      - "daily_run_status.py"
-      - "dailyfill_launcher.py"
-      - "dailyfill_launcher_config.example.json"
-      - "daily_notify_agent.py"
-      - "github_info.py"
-      - "auth_manager.py"
-      - "login_flows.py"
-      - "browser_manager.py"
-      - "slider_motion_tools.py"
-      - "task_ledger.py"
-      - "sync_backfill_engine.bat"
-      - "sync_daily_engine.bat"
+      - "*.py"
+      - "*.env.example"
+      - "*_launcher_config.example.json"
+      - "launcher-gpui/**"
+      - "sync_collector.bat"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/build-windows-executables.yml"
@@ -66,77 +50,11 @@ jobs:
           GIT_SHA = "$sha"
           "@ | Set-Content -Path github_info.py -Encoding utf8
 
-      - name: Check Python syntax
-        run: >
-          uv run python -m py_compile
-          backfill_engine.py
-          backfill_engine_by_month.py
-          backfill_engine_by_week.py
-          backfill_launcher.py
-          browser_connector.py
-          daily_engine.py
-          daily_engine_by_month.py
-          daily_engine_by_week.py
-          daily_run_status.py
-          dailyfill_launcher.py
-          daily_notify_agent.py
-          github_info.py
-          auth_manager.py
-          login_flows.py
-          browser_manager.py
-          slider_motion_tools.py
-          task_ledger.py
+      - name: Offline collector tests
+        run: uv run --locked python -m unittest -v test_collector
 
-      - name: Build Backfill EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --name backfill_engine
-          backfill_engine.py
-
-      - name: Build Weekly Backfill EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --name backfill_engine_by_week
-          backfill_engine_by_week.py
-
-      - name: Build Monthly Backfill EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --name backfill_engine_by_month
-          backfill_engine_by_month.py
-
-      - name: Build Daily EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --noconsole
-          --name daily_engine
-          daily_engine.py
-
-      - name: Build Weekly Daily EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --noconsole
-          --name daily_engine_by_week
-          daily_engine_by_week.py
-
-      - name: Build Monthly Daily EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --noconsole
-          --name daily_engine_by_month
-          daily_engine_by_month.py
+      - name: Build collector
+        run: uv run --locked pyinstaller --clean --onefile --noconsole --name collector collector.py
 
       - name: Build Daily Notify Agent EXE
         run: >
@@ -146,84 +64,11 @@ jobs:
           --name daily_notify_agent
           daily_notify_agent.py
 
-      - name: Build Backfill Launcher EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --noconsole
-          --name backfill_launcher
-          backfill_launcher.py
-
-      - name: Build Dailyfill Launcher EXE
-        run: >
-          uv run pyinstaller
-          --clean
-          --onefile
-          --noconsole
-          --name dailyfill_launcher
-          dailyfill_launcher.py
-
-      - name: Prepare launcher packages
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path backfill-deployment-package\backfill\_release -Force
-          Copy-Item dist\backfill_launcher.exe backfill-deployment-package\
-          Copy-Item dist\backfill_engine.exe backfill-deployment-package\backfill\_release\
-          Copy-Item backfill_launcher_config.example.json backfill-deployment-package\backfill\_release\backfill_launcher_config.json
-          Copy-Item sync_backfill_engine.bat backfill-deployment-package\backfill\sync_backfill_engine.bat
-
-          New-Item -ItemType Directory -Path dailyfill-deployment-package\dailyfill\_release -Force
-          Copy-Item dist\dailyfill_launcher.exe dailyfill-deployment-package\
-          Copy-Item dist\daily_engine.exe dailyfill-deployment-package\dailyfill\_release\
-          Copy-Item dailyfill_launcher_config.example.json dailyfill-deployment-package\dailyfill\_release\dailyfill_launcher_config.json
-          Copy-Item sync_daily_engine.bat dailyfill-deployment-package\dailyfill\sync_daily_engine.bat
-
-      - name: Upload Backfill EXE
+      - name: Upload Collector
         uses: actions/upload-artifact@v7
         with:
-          name: backfill-engine-windows
-          path: dist/backfill_engine.exe
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Weekly Backfill EXE
-        uses: actions/upload-artifact@v7
-        with:
-          name: backfill-engine-by-week-windows
-          path: dist/backfill_engine_by_week.exe
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Monthly Backfill EXE
-        uses: actions/upload-artifact@v7
-        with:
-          name: backfill-engine-by-month-windows
-          path: dist/backfill_engine_by_month.exe
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Daily EXE
-        uses: actions/upload-artifact@v7
-        with:
-          name: daily-engine-windows
-          path: dist/daily_engine.exe
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Weekly Daily EXE
-        uses: actions/upload-artifact@v7
-        with:
-          name: daily-engine-by-week-windows
-          path: dist/daily_engine_by_week.exe
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Monthly Daily EXE
-        uses: actions/upload-artifact@v7
-        with:
-          name: daily-engine-by-month-windows
-          path: dist/daily_engine_by_month.exe
+          name: collector-windows
+          path: dist/collector.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -235,18 +80,30 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Backfill deployment package
-        uses: actions/upload-artifact@v7
-        with:
-          name: backfill-deployment-windows
-          path: backfill-deployment-package/
-          if-no-files-found: error
-          retention-days: 30
+      - name: Test and build Launcher GPUI
+        working-directory: launcher-gpui
+        shell: pwsh
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked
 
-      - name: Upload Dailyfill deployment package
+      - name: Prepare deployment
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path deployment\_release -Force
+          Copy-Item dist\collector.exe deployment\_release\
+          Copy-Item launcher-gpui\target\debug\launcher-gpui.exe 'deployment\Launcher GPUI.exe'
+          Copy-Item sync_collector.bat deployment\
+          foreach ($mode in 'dailyfill', 'backfill') {
+            New-Item -ItemType Directory -Path "deployment\$mode\_release" -Force
+            Copy-Item "${mode}_launcher_config.example.json" "deployment\$mode\_release\${mode}_launcher_config.json"
+          }
+
+      - name: Upload unified deployment
         uses: actions/upload-artifact@v7
         with:
-          name: dailyfill-deployment-windows
-          path: dailyfill-deployment-package/
+          name: collector-deployment-windows
+          path: deployment/
           if-no-files-found: error
           retention-days: 30

@@ -134,7 +134,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A["1. load_runtime_config + __main__<br/>读取 .env"] --> B["2. BackfillEngine.run<br/>掌握总控流程"]
+    A["1. collector.main → load_runtime_config<br/>读取 .env"] --> B["2. BackfillEngine.run<br/>掌握总控流程"]
     B --> C["3. build_tasks<br/>generate_date_chunks"]
     C --> D["4. _run_cdp_session<br/>管理单次 CDP 生命周期"]
     D --> E["5. worker<br/>持续领取、即时回队与熔断"]
@@ -161,7 +161,7 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Main as __main__
+    participant Main as collector.main
     participant Engine as BackfillEngine.run
     participant Connector as BrowserConnector
     participant PW as Playwright
@@ -205,7 +205,9 @@ sequenceDiagram
 
 ## 五、配置如何变成共享任务池
 
-假设 `.env` 中的 `TASKS_CONFIG` 包含：
+`collector.py` 从同目录 `.env` 读取 `RUN_MODE` 和 `TIME_TYPE`，分派给两个引擎的 `run_from_env`。历史周、月使用 `collection_dates.backfill_periods` 计算已结束的完整周期，最近优先。自然周注入周一和周日，自然月注入月初同日。同一函数对历史近7天和近30天按起止日期倒序逐日生成单日锚点，含首尾。日常滚动维度仍使用上周日或上月末。日常新建页面与历史接管页面均按按钮文本精确选择维度。
+
+以下是历史日度的分块示例。假设 `.env` 中的 `TASKS_CONFIG` 包含：
 
 ```dotenv
 TASKS_CONFIG=[{"card":1001,"start":"2025-07-01","end":"2025-07-07","chunk_days":3}]
@@ -696,7 +698,7 @@ flowchart TD
 
 ## 十八、Daily Mode：登录态重建、动态 Worker 与旁路通知
 
-`daily_engine.py` 复用历史补采的 Worker、弹窗、GC、账本和失败重试能力，但外围生命周期不同：它先关闭并重启指定 Bit 浏览器，再为本次单日任务创建 Worker 页面。
+`daily_engine.py` 复用历史补采的 Worker、弹窗、GC、账本和失败重试能力，但外围生命周期不同：它先关闭并重启指定 Bit 浏览器，再为本轮任务创建 Worker 页面。
 
 ```mermaid
 flowchart TD
@@ -747,7 +749,7 @@ Daily 只在至少一个平台预检成功后挂载 Context 新页面观察器�
 `daily_notify_agent.py` 不接入浏览器，也不读取内存中的任务池。它以文件为边界，递归扫描本机 `dailyfill` 下每个客户目录的 `.env`：
 
 1. `REPORT_READY_TIME` 未到的客户不纳入本次通知；
-2. 用 `DAILY_TASKS` 中每项的 `card_id` 和 `target_date_offset_days` 还原当天应有的 `task_id`；字段缺失或无效时将该客户标记为配置异常；
+2. 用 `collection_dates.daily_target` 还原当前维度应有的 `task_id`；字段缺失或无效时将该客户标记为配置异常；
 3. 读取 `daily_run_status.json`，只在状态属于今天且 `ledger_reset=true` 时读取新版账本；没有状态文件的旧部署继续兼容；
 4. 从 `auth_results` 汇总登录失效的平台，全部失败时标记“登录异常”；
 5. 读取 `daily_results.jsonl` 的每个任务最新尝试，计算完成数量，并展示任务名称、可信的剩余缺失条数与全部具体缺失类目；

@@ -1,24 +1,29 @@
 # Launcher GPUI
 
-与 `launcher-go` 并列的 Rust / GPUI Kit 启动器预览。窗口默认 1080 × 760，客户配置与任务清单之间的分隔线可拖动。支持日常和补采的日、周、月入口、客户搜索、报告时分输入、任务排序、批量编辑和删除撤销。补采日期框可直接键入 `YYYY-MM-DD`，单击会展开中文单月日历，点击年月可快速跳转。「最近完整区间」可同时填写开始和结束日期。日度补采清单单独显示区块天数。
+## 部署与迁移
 
-## 配置与部署
+```text
+部署目录/
+  Launcher GPUI.exe
+  sync_collector.bat
+  _release/collector.exe
+  dailyfill/_release/dailyfill_launcher_config.json
+  backfill/_release/backfill_launcher_config.json
+  dailyfill/客户甲/.env
+  backfill/客户甲/.env
+```
 
-Windows 将 `Launcher GPUI.exe` 放在六个业务目录的共同父目录。Mac 应用从 `.app` 外层寻找同样的目录。
+Windows 将统一部署包解压后使用。Mac 应用在 `.app` 外层查找同名目录。顶栏选择模式，右侧直接选择日、周、月、近7天、近30天。维度随当前客户配置保存，无需另建目录。日常和历史使用独立的客户目录、任务列表及日志。保存前可预览并编辑 `.env`。切换客户前请先保存修改。
 
-| 入口 | 日常目录 | 补采目录 |
-| --- | --- | --- |
-| 日度 | `dailyfill` | `backfill` |
-| 周度 | `dailyfill_by_week` | `backfill_by_week` |
-| 月度 | `dailyfill_by_month` | `backfill_by_month` |
+- 保存写入 `RUN_MODE` 与 `TIME_TYPE`，优先同步父目录 `_release/collector.exe`。若缺失，兼容当前业务目录 `_release/collector.exe`。旧 JSON 的 `engine_filename` 不再控制程序选择。缺少引擎可单独保存配置，不能启动。
+- 检测到已有 `dailyfill_by_week`、`dailyfill_by_month` 或相应 `backfill` 目录时，顶栏显示额外的原目录选择。没有独立 JSON 时复用主目录模板。原周月客户尚无 `RUN_MODE` 时按原专用入口确定初始维度。首次保存后以显式设置为准。
+- Launcher 递归发现客户并写回原位置。检查一次预览和业务平台配置再保存。已存在的日志、账本和旧采集程序不会被清理。`sync_collector.bat` 可批量更新已有客户的程序，不写配置。先迁移旧配置，再更换计划任务指向的程序。
+- 客户支持搜索、新建和平台选择。任务可拖动排序、靠近边缘自动滚动、Shift 连选、批量更新、撤销删除。日常日度显示偏移，历史日度显示区块天数。历史支持手输日期或选择日历。历史近7天、近30天逐日补采，每张卡从结束日倒序至开始日，每天一个任务。填入上周或上月只设置起止日期。切换维度不会删除清单中的日期和分块设置。
+- Windows 的“保存并启动”检查目标进程，向客户目录同步程序并从该目录启动。Mac 只编辑配置。使用独立的演示目录，勿把示例数据当作业务配置。
 
-每个入口读取对应的 `_release` 引擎。两份日度 Launcher JSON 可为周、月提供默认值。周、月在各自的 `_release` 放同名 JSON 即可覆盖。客户目录从当前入口递归发现，保存时写回实际位置。`.env` 中未编辑的额外字段会保留。左侧直接显示运行参数和业务平台，平台可勾选，额外匹配规则填入「其他 URL 标识」，多个标识用逗号分隔。
+日常采集的 Launcher JSON 模板提供七种主动登录平台。勾选平台后，在 `PLATFORMS` 的 `auth_params` 中填写 `username`、`password`，以及平台需要的 `shop_name`。账号信息随客户 `.env` 保存。部署时按业务页核对 `markers`。编辑 `.env` 时，JSON 字符串中的单引号和需要保留的 `${...}` 可分别写成 `\u0027` 和 `\u0024{...}`，以兼容外层引号和 dotenv 变量展开。
 
-「预览 / 编辑 .env」打开当前客户的配置草稿。「应用修改」将修改带回表单，「保存配置」写入客户目录，结果在窗口顶部短暂显示。Windows 上的「保存并启动」会在独立控制台启动客户引擎，Launcher 窗口可继续操作。
-
-日常采集的 Launcher JSON 模板提供七种主动登录平台。勾选平台后，在 `PLATFORMS` 的 `auth_params` 中填写 `username`、`password`，以及平台需要的 `shop_name`。账号信息随客户 `.env` 保存。新模板的 `markers` 留空，部署时按业务页补充。编辑 `.env` 时，JSON 字符串中的单引号和需要保留的 `${...}` 可分别写成 `\u0027` 和 `\u0024{...}`，以兼容外层引号和 dotenv 变量展开。
-
-历史补采也可勾选这七个平台。保存会把补采 Launcher JSON 中所选平台的 `markers` 和「其他 URL 标识」去重合并到 `GC_PAGE_URL_MARKERS`，供 GC 匹配业务页。平台名称随客户配置保存，模板暂时没有 marker 时也能记住勾选。之后补上 marker，重新打开 Launcher 并保存客户配置即可带入。
+历史补采也可勾选配置中的平台。保存会把补采 Launcher JSON 中所选平台的 `markers` 和「其他 URL 标识」去重合并到 `GC_PAGE_URL_MARKERS`，供 GC 匹配业务页。平台名称随客户配置保存，模板暂时没有 marker 时也能记住勾选。之后补上 marker，重新打开 Launcher 并保存客户配置即可带入。
 
 ## 应用图标
 
@@ -32,7 +37,7 @@ Launcher 图标采用 [GPUI Kit 的官方标识](https://github.com/longbridge/g
 sh build-mac.sh
 ```
 
-打开 `dist/Launcher GPUI.app`。脚本在 `dist` 准备六个部署目录和两份脱敏 JSON。Mac 可验证界面和配置保存。也可传入业务目录的共同父目录来调试。
+打开 `dist/Launcher GPUI.app`。脚本在 `dist` 准备两个业务目录和两份脱敏 JSON。Mac 可验证界面和配置保存。也可传入业务目录的共同父目录来调试。
 
 ```sh
 cargo run -- /path/to/deployment-parent

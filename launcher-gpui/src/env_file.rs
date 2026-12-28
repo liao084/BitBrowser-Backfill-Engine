@@ -1,6 +1,7 @@
 use std::{collections::HashMap, path::Path};
 
 const DAILY_SCALARS: &[&str] = &[
+    "RUN_MODE",
     "BITE_ID",
     "GC_PAGE_URL_MARKERS",
     "CUSTOMER_NAME",

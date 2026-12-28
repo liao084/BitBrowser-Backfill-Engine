@@ -1,5 +1,4 @@
 {
-    "engine_filename": "backfill_engine.exe",
     "customers": [
         {
             "name": "BitBrowser_示例客户",
@@ -10,6 +9,7 @@
         },
         {
             "name": "外部浏览器_示例任务",
+            "browser_type": "external_cdp",
             "bite_id": "",
             "platforms": [
                 "1688生意参谋"
@@ -77,6 +77,7 @@
         }
     ],
     "defaults": {
+        "time_type": "日",
         "cdp_address": "127.0.0.1:9222",
         "worker_heartbeat_seconds": 120,
         "business_heartbeat_seconds": 180,

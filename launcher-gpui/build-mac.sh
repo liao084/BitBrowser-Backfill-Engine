@@ -10,9 +10,7 @@ cp assets/launcher.icns "$bundle/Contents/Resources/"
 codesign --force --sign - "$bundle"
 
 for mode in dailyfill backfill; do
-    for suffix in '' _by_week _by_month; do
-        mkdir -p "dist/${mode}${suffix}/_release"
-    done
+    mkdir -p "dist/$mode/_release"
     config="dist/$mode/_release/${mode}_launcher_config.json"
     if [ ! -e "$config" ]; then
         cp "../${mode}_launcher_config.example.json" "$config"

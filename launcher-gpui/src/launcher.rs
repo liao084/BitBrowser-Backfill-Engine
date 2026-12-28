@@ -1,12 +1,14 @@
 use crate::date_field::DateField;
 use crate::deployment::{
-    Deployment, Mode, Period, Route, SaveOutcome, Task, parse_tasks, task_key,
+    Deployment, Directory, Mode, Period, Route, SaveOutcome, Task, parse_tasks, task_key,
 };
 use crate::env_file::EnvFile;
 use crate::platforms::PlatformSettings;
 use chrono::{NaiveDate, NaiveTime};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Button as BaseButton, Decrement, Increment, StepAction, step_value};
+use gpui_kit::base::{
+    AutoScroll, Button as BaseButton, Decrement, Increment, StepAction, step_value,
+};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, ResizableState, Sizable, Size, StyleSized, StyledExt,
     ThemeStyled, WindowExt,
@@ -38,7 +40,7 @@ impl Launcher {
     pub fn new(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let route = Route {
             mode: Mode::Daily,
-            period: Period::Day,
+            directory: Directory::Main,
         };
         let mut view = Self {
             parent,
@@ -52,6 +54,7 @@ impl Launcher {
     }
 
     fn select_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.notice.update(cx, HeaderNotice::clear);
         self.route = route;
         self.error = None;
         if !self.views.contains_key(&route) {
@@ -77,25 +80,44 @@ impl Render for Launcher {
             .rounded_lg()
             .bg(theme.muted)
             .children(Mode::ALL.map(|mode| {
-                let route = Route { mode, ..self.route };
-                nav_button(mode.label(), self.route == route).on_click(
-                    cx.listener(move |view, _, window, cx| view.select_route(route, window, cx)),
-                )
-            }));
-        let periods = h_flex()
-            .gap_1()
-            .p_1()
-            .rounded_lg()
-            .bg(theme.muted)
-            .children(Period::ALL.map(|period| {
                 let route = Route {
-                    period,
-                    ..self.route
+                    mode,
+                    directory: Directory::Main,
                 };
-                nav_button(period.label(), self.route == route).on_click(
+                nav_button(mode.label(), self.route.mode == mode).on_click(
                     cx.listener(move |view, _, window, cx| view.select_route(route, window, cx)),
                 )
             }));
+        let has_legacy = [Directory::Weekly, Directory::Monthly]
+            .into_iter()
+            .any(|directory| {
+                Route {
+                    directory,
+                    ..self.route
+                }
+                .root(&self.parent)
+                .is_dir()
+            });
+        let directories =
+            h_flex().gap_1().children(
+                [
+                    (Directory::Main, "主目录"),
+                    (Directory::Weekly, "原周目录"),
+                    (Directory::Monthly, "原月目录"),
+                ]
+                .into_iter()
+                .filter_map(|(directory, label)| {
+                    let route = Route {
+                        directory,
+                        ..self.route
+                    };
+                    (directory == Directory::Main || route.root(&self.parent).is_dir()).then(|| {
+                        nav_button(label, self.route == route).on_click(cx.listener(
+                            move |view, _, window, cx| view.select_route(route, window, cx),
+                        ))
+                    })
+                }),
+            );
         let route = self.route;
         v_flex()
             .size_full()
@@ -105,7 +127,7 @@ impl Render for Launcher {
                 h_flex()
                     .gap_4()
                     .px_6()
-                    .py_4()
+                    .py_3()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
@@ -119,7 +141,7 @@ impl Render for Launcher {
                                     .small()
                                     .text_color(theme.primary),
                             )
-                            .child("采集任务配置"),
+                            .child("采集工作台"),
                     )
                     .child(
                         h_flex()
@@ -128,7 +150,13 @@ impl Render for Launcher {
                             .justify_center()
                             .child(self.notice.clone()),
                     )
-                    .child(h_flex().flex_shrink_0().gap_3().child(modes).child(periods)),
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_3()
+                            .when(has_legacy, |bar| bar.child(directories))
+                            .child(modes),
+                    ),
             )
             .when_some(self.views.get(&route).cloned(), |this, view| {
                 this.child(view)
@@ -160,6 +188,12 @@ struct HeaderNotice {
 }
 
 impl HeaderNotice {
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.dismiss = None;
+        self.content = None;
+        cx.notify();
+    }
+
     fn show(&mut self, label: &'static str, error: bool, cx: &mut Context<Self>) {
         self.content = Some((label, error));
         self.dismiss = Some(cx.spawn(async move |notice, cx| {
@@ -232,7 +266,6 @@ const DAILY_FIELDS: &[(&str, &str)] = &[
     ("WORKER_COUNT", "Worker 数量"),
     ("KEEP_BROWSER_AFTER_RUN", "结束后保留浏览器"),
     ("TARGET_DATE_OFFSET_DAYS", "全局日期偏移"),
-    ("TIME_TYPE", "采集时间类型"),
     ("COOKIE_DIR", "Cookie 目录"),
     ("TASK_URL", "任务地址"),
 ];
@@ -246,6 +279,8 @@ const DATE_LABELS: [&str; 2] = ["开始日期", "结束日期"];
 
 struct RouteView {
     deployment: Deployment,
+    period: Period,
+    failed: bool,
     notice: Entity<HeaderNotice>,
     active: String,
     names: Entity<SelectState<SearchableVec<CustomerOption>>>,
@@ -262,6 +297,8 @@ struct RouteView {
     report: Entity<TimeFieldState>,
     env: EnvFile,
     tasks: Vec<Task>,
+    task_scroll: ScrollHandle,
+    task_auto_scroll: AutoScroll,
     selected: Option<(usize, usize)>,
     deleted: Option<Vec<Task>>,
     load_failed: bool,
@@ -308,7 +345,6 @@ impl FieldControl {
     fn new(key: &str, mode: Mode, window: &mut Window, cx: &mut App) -> Self {
         let options: &[&str] = match key {
             "BROWSER_TYPE" => &["bitbrowser", "external_cdp"],
-            "TIME_TYPE" => &["日", "周", "近7天", "近30天", "月"],
             _ => &[],
         };
         if !options.is_empty() {
@@ -430,6 +466,42 @@ impl RenderOnce for NumberField {
     }
 }
 
+const TASK_ROW_HEIGHT: f32 = 36.;
+
+fn task_scroll_step(position: Point<Pixels>, bounds: Bounds<Pixels>) -> Option<Pixels> {
+    if !bounds.contains(&position) {
+        return None;
+    }
+    // Keep the middle of even a short list available for precise placement.
+    let edge = px(32.).min(bounds.size.height * 0.25);
+    let from_top = position.y - bounds.top();
+    let from_bottom = bounds.bottom() - position.y;
+    let distance = from_top.min(from_bottom);
+    if distance >= edge {
+        return None;
+    }
+    let strength = 1. - distance / edge;
+    let speed = px(1. + 17. * strength * strength);
+    Some(if from_top < from_bottom {
+        -speed
+    } else {
+        speed
+    })
+}
+
+fn task_insertion_slot(
+    position: Point<Pixels>,
+    scroll: &ScrollHandle,
+    count: usize,
+) -> Option<usize> {
+    let bounds = scroll.bounds();
+    if !bounds.contains(&position) {
+        return None;
+    }
+    let content_y = position.y - bounds.top() - scroll.offset().y;
+    Some(((content_y / px(TASK_ROW_HEIGHT)).round() as usize).min(count))
+}
+
 #[derive(Clone)]
 struct DraggedRow(usize, u32);
 
@@ -453,7 +525,7 @@ impl RouteView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mode = deployment.route.mode;
-        let fields = COMMON_FIELDS
+        let fields: Vec<Field> = COMMON_FIELDS
             .iter()
             .chain(if mode == Mode::Daily {
                 DAILY_FIELDS
@@ -476,7 +548,7 @@ impl RouteView {
         let custom_markers =
             cx.new(|cx| InputState::new(window, cx).placeholder("多个标识以逗号分隔"));
         let report = cx.new(|cx| TimeFieldState::new(window, cx).precision(TimePrecision::Minute));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(
                 &customer,
                 window,
@@ -504,8 +576,19 @@ impl RouteView {
                 },
             ),
         ];
+        for field in &fields {
+            if let FieldControl::Choice(select) = &field.control {
+                subscriptions.push(
+                    cx.subscribe(select, |_, _, _: &SelectEvent<Vec<SharedString>>, cx| {
+                        cx.notify()
+                    }),
+                );
+            }
+        }
         let mut view = Self {
             deployment,
+            period: Period::Day,
+            failed: false,
             notice,
             active: String::new(),
             names,
@@ -522,6 +605,8 @@ impl RouteView {
             report,
             env: EnvFile::default(),
             tasks: Vec::new(),
+            task_scroll: ScrollHandle::new(),
+            task_auto_scroll: AutoScroll::default(),
             selected: None,
             deleted: None,
             load_failed: false,
@@ -535,6 +620,7 @@ impl RouteView {
     }
 
     fn open(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.notice.update(cx, HeaderNotice::clear);
         self.active = name;
         self.sync_customer_picker(window, cx);
         self.show_new_customer = false;
@@ -545,6 +631,7 @@ impl RouteView {
         self.deleted = None;
         self.dirty = false;
         self.load_failed = false;
+        self.failed = false;
         let loaded = self
             .deployment
             .load_customer(&self.active)
@@ -554,10 +641,11 @@ impl RouteView {
                     self.deployment.platforms(),
                     &env,
                 )?;
-                Ok((env, tasks, platforms))
+                Ok((self.deployment.route.period(&env)?, env, tasks, platforms))
             });
         match loaded {
-            Ok((env, tasks, platforms)) => {
+            Ok((period, env, tasks, platforms)) => {
+                self.period = period;
                 self.env = env;
                 self.tasks = tasks;
                 self.platforms = platforms;
@@ -620,11 +708,7 @@ impl RouteView {
                     input.update(cx, |input, cx| input.set_value(value, window, cx));
                 }
                 FieldControl::Choice(select) => {
-                    let value = if field.key == "TIME_TYPE" {
-                        self.fixed_time_type().unwrap_or(value.trim())
-                    } else {
-                        value.trim()
-                    };
+                    let value = value.trim();
                     select.update(cx, |select, cx| {
                         select.set_selected_value(
                             &SharedString::from(value.to_owned()),
@@ -647,11 +731,19 @@ impl RouteView {
             .update(cx, |state, cx| state.set_time(time, window, cx));
     }
 
-    fn fixed_time_type(&self) -> Option<&'static str> {
-        match self.deployment.route.period {
-            Period::Day => None,
-            Period::Week => Some("周"),
-            Period::Month => Some("月"),
+    fn select_period(&mut self, period: Period, window: &mut Window, cx: &mut Context<Self>) {
+        self.notice.update(cx, HeaderNotice::clear);
+        if self.period != period {
+            if self.deployment.route.mode == Mode::Backfill
+                && self.selected.is_none()
+                && self.date_range(cx).ok() == Some(self.period.complete_range())
+            {
+                self.set_dates(period.complete_range(), window, cx);
+            }
+            self.period = period;
+            self.failed = false;
+            self.message = format!("{} · {} · 待保存", self.active, period.label());
+            cx.notify();
         }
     }
 
@@ -661,7 +753,7 @@ impl RouteView {
         let value = self.env.get("TARGET_DATE_OFFSET_DAYS").unwrap_or("1");
         self.amount
             .update(cx, |input, cx| input.set_value(value, window, cx));
-        self.set_dates(self.deployment.route.period.complete_range(), window, cx);
+        self.set_dates(self.period.complete_range(), window, cx);
     }
 
     fn set_dates(&self, (start, end): (NaiveDate, NaiveDate), window: &mut Window, cx: &mut App) {
@@ -746,7 +838,7 @@ impl RouteView {
                 .parse()
                 .map_err(|_| "请填写有效的卡片 ID".to_owned())?
         };
-        let amount = if route.period == Period::Day && !(batch && route.mode == Mode::Backfill) {
+        let amount = if self.period == Period::Day && !(batch && route.mode == Mode::Backfill) {
             self.amount
                 .read(cx)
                 .value()
@@ -765,7 +857,11 @@ impl RouteView {
             let card = if batch { old.unwrap().card() } else { card };
             let task = if let Some((start, end)) = dates {
                 let chunk_days = match old {
-                    Some(Task::Backfill { chunk_days, .. }) if batch => *chunk_days,
+                    Some(Task::Backfill { chunk_days, .. })
+                        if batch || self.period != Period::Day =>
+                    {
+                        *chunk_days
+                    }
                     _ => amount,
                 };
                 Task::Backfill {
@@ -775,10 +871,22 @@ impl RouteView {
                     chunk_days,
                 }
             } else {
+                let previous = match old {
+                    Some(Task::Daily {
+                        date,
+                        target_date_offset_days,
+                        ..
+                    }) => (date.clone(), *target_date_offset_days),
+                    _ => (None, Some(amount)),
+                };
                 Task::Daily {
                     card_id: card,
-                    target_date_offset_days: Some(amount),
-                    date: None,
+                    target_date_offset_days: if self.period == Period::Day {
+                        Some(amount)
+                    } else {
+                        previous.1
+                    },
+                    date: previous.0,
                 }
             };
             task.validate(route.mode)?;
@@ -800,6 +908,7 @@ impl RouteView {
                 return Err(format!("卡片 {} 出现重复任务", task.card()));
             }
         }
+        self.notice.update(cx, HeaderNotice::clear);
         self.tasks = next;
         self.deleted = None;
         self.dirty = true;
@@ -815,7 +924,21 @@ impl RouteView {
         }
     }
 
-    fn move_task(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_tasks(delta: Pixels, view: &mut Self, cx: &mut Context<Self>) {
+        let mut offset = view.task_scroll.offset();
+        let next = (offset.y - delta).clamp(-view.task_scroll.max_offset().y, px(0.));
+        if !cx.has_active_drag() || next == offset.y {
+            view.task_auto_scroll.set(None, cx, Self::scroll_tasks);
+            return;
+        }
+        offset.y = next;
+        view.task_scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    fn move_task(&mut self, from: usize, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Removing the source shifts insertion slots after it one place left.
+        let to = slot - usize::from(from < slot);
         if from != to && from < self.tasks.len() && to < self.tasks.len() {
             let task = self.tasks.remove(from);
             self.tasks.insert(to, task);
@@ -848,10 +971,8 @@ impl RouteView {
                 "REPORT_READY_TIME",
                 &self.report.read(cx).time().format("%H:%M").to_string(),
             );
-            if let Some(time_type) = self.fixed_time_type() {
-                env.set("TIME_TYPE", time_type);
-            }
         }
+        route.configure(self.period, &mut env);
         env.set("CUSTOMER_NAME", &self.active);
         if self.dirty || env.get(task_key(route.mode)).is_none() {
             let json = serde_json::to_string_pretty(&self.tasks).map_err(|err| err.to_string())?;
@@ -875,7 +996,7 @@ impl RouteView {
         if route.mode == Mode::Backfill && !matches!(browser, "bitbrowser" | "external_cdp") {
             return Err("浏览器来源应为 bitbrowser 或 external_cdp".to_owned());
         }
-        let endpoint = if browser == "external_cdp" {
+        let endpoint = if route.mode == Mode::Backfill && browser == "external_cdp" {
             "CDP_ADDRESS"
         } else {
             "BITE_ID"
@@ -999,9 +1120,12 @@ impl RouteView {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let env = EnvFile::parse(text)?;
+        let period = self.deployment.route.period(&env)?;
         let mode = self.deployment.route.mode;
         let tasks = parse_tasks(mode, &env)?;
         let platforms = PlatformSettings::read(mode, self.deployment.platforms(), &env)?;
+        self.period = period;
+        self.failed = false;
         self.env = env;
         self.platforms = platforms;
         self.dirty = false;
@@ -1012,6 +1136,7 @@ impl RouteView {
             self.deleted = None;
             self.reset_task_editor(window, cx);
         }
+        self.notice.update(cx, HeaderNotice::clear);
         self.message = "已应用 .env 修改 · 待保存".to_owned();
         cx.notify();
         Ok(())
@@ -1052,6 +1177,7 @@ impl RouteView {
         detail: String,
         cx: &mut Context<Self>,
     ) {
+        self.failed = error;
         self.message = detail;
         self.notice
             .update(cx, |notice, cx| notice.show(label, error, cx));
@@ -1104,7 +1230,6 @@ impl RouteView {
             FieldControl::Choice(select) => {
                 let existing = self.env.get(key).unwrap_or_default().trim();
                 let placeholder = match (key, existing) {
-                    ("TIME_TYPE", "") => "日（默认）".to_owned(),
                     (_, "") => "请选择".to_owned(),
                     (_, value) => value.to_owned(),
                 };
@@ -1112,7 +1237,6 @@ impl RouteView {
                     .w_full()
                     .accessibility_label(item.label)
                     .placeholder(placeholder)
-                    .disabled(key == "TIME_TYPE" && self.fixed_time_type().is_some())
                     .into_any_element()
             }
         };
@@ -1217,6 +1341,8 @@ impl RouteView {
     fn customer_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let daily = self.deployment.route.mode == Mode::Daily;
+        let external = !daily
+            && matches!(&self.setting("BROWSER_TYPE").control, FieldControl::Choice(select) if select.read(cx).selected_value().is_some_and(|s| s.as_str()=="external_cdp"));
         v_flex()
             .size_full()
             .min_h_0()
@@ -1227,7 +1353,7 @@ impl RouteView {
                     .id("customer-settings")
                     .flex_1()
                     .min_h_0()
-                    .gap_5()
+                    .gap_4()
                     .px_5()
                     .py_4()
                     .child(
@@ -1235,9 +1361,17 @@ impl RouteView {
                             .gap_2()
                             .child(div().font_semibold().child("浏览器"))
                             .when(!daily, |this| {
-                                this.child(self.setting_pair(["BROWSER_TYPE", "CDP_ADDRESS"], cx))
+                                this.child(self.setting_pair(
+                                    [
+                                        "BROWSER_TYPE",
+                                        if external { "CDP_ADDRESS" } else { "BITE_ID" },
+                                    ],
+                                    cx,
+                                ))
                             })
-                            .child(self.setting_control("BITE_ID", cx))
+                            .when(daily, |this| {
+                                this.child(self.setting_control("BITE_ID", cx))
+                            })
                             .when(daily, |this| {
                                 let item = self.setting("KEEP_BROWSER_AFTER_RUN");
                                 let FieldControl::Text(input) = &item.control else {
@@ -1300,10 +1434,8 @@ impl RouteView {
                                 ],
                                 cx,
                             ))
-                            .when(daily, |this| {
-                                this.child(
-                                    self.setting_pair(["TARGET_DATE_OFFSET_DAYS", "TIME_TYPE"], cx),
-                                )
+                            .when(daily && self.period == Period::Day, |this| {
+                                this.child(self.setting_control("TARGET_DATE_OFFSET_DAYS", cx))
                             }),
                     )
                     .child(
@@ -1343,7 +1475,12 @@ impl RouteView {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .truncate()
-                    .child(self.deployment.engine.clone()),
+                    .child(format!(
+                        "{}   /   {}   ·   {}",
+                        self.deployment.route.mode.folder(),
+                        self.period.label(),
+                        self.deployment.engine
+                    )),
             )
     }
 
@@ -1370,29 +1507,34 @@ impl RouteView {
                     Button::new("latest-range")
                         .outline()
                         .small()
-                        .label("最近完整区间")
+                        .label(match self.period {
+                            Period::Last7 => "填入上周",
+                            Period::Last30 => "填入上月",
+                            _ => "最近完整区间",
+                        })
                         .on_click(cx.listener(|view, _, window, cx| {
-                            view.set_dates(
-                                view.deployment.route.period.complete_range(),
-                                window,
-                                cx,
-                            );
+                            view.set_dates(view.period.complete_range(), window, cx);
                             cx.notify();
                         })),
                 ),
             )
     }
 
-    fn task_row(&self, index: usize, task: &Task, cx: &Context<Self>) -> impl IntoElement {
+    fn task_row(
+        &self,
+        index: usize,
+        task: &Task,
+        slot: Option<usize>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let selected = self.chosen().is_some_and(|range| range.contains(&index));
-        let route = self.deployment.route;
         let (detail, chunk) = match task {
             Task::Daily {
                 date,
                 target_date_offset_days,
                 ..
-            } if route.period == Period::Day => (
+            } if self.period == Period::Day => (
                 date.clone().unwrap_or_else(|| {
                     target_date_offset_days.map_or("使用全局日期".to_owned(), |days| {
                         format!("偏移 {days} 天")
@@ -1400,7 +1542,7 @@ impl RouteView {
                 }),
                 None,
             ),
-            Task::Daily { .. } => (route.period.range_text(), None),
+            Task::Daily { .. } => (self.period.range_text(), None),
             Task::Backfill {
                 start,
                 end,
@@ -1408,15 +1550,26 @@ impl RouteView {
                 ..
             } => (
                 format!("{start} 至 {end}"),
-                (route.period == Period::Day).then(|| format!("{chunk_days} 天")),
+                (self.period == Period::Day).then(|| format!("{chunk_days} 天")),
             ),
         };
+        let owner = cx.weak_entity();
         let handle = div()
             .id(("handle", index))
             .cursor_grab()
             .text_color(theme.muted_foreground)
-            .on_drag(DraggedRow(index, task.card()), |row, _, _, cx| {
-                cx.new(|_| row.clone())
+            .on_drag(DraggedRow(index, task.card()), move |row, _, _, cx| {
+                let owner = owner.clone();
+                cx.new(|cx| {
+                    cx.on_release(move |_, cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            view.task_auto_scroll.stop();
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    row.clone()
+                })
             })
             .child("⠿");
         task_columns(
@@ -1426,7 +1579,8 @@ impl RouteView {
             chunk,
         )
         .id(("task", index))
-        .h(px(36.))
+        .relative()
+        .h(px(TASK_ROW_HEIGHT))
         .border_b_1()
         .border_color(theme.table_row_border)
         .when(selected, |row| {
@@ -1436,9 +1590,22 @@ impl RouteView {
         .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
             view.select_task(index, event.modifiers().shift, window, cx);
         }))
-        .on_drop(cx.listener(move |view, row: &DraggedRow, window, cx| {
-            view.move_task(row.0, index, window, cx)
-        }))
+        .when(
+            slot == Some(index)
+                || (slot == Some(self.tasks.len()) && index + 1 == self.tasks.len()),
+            |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.))
+                        .bg(theme.primary)
+                        .when(slot == Some(index), |line| line.top_0())
+                        .when(slot != Some(index), |line| line.bottom_0()),
+                )
+            },
+        )
     }
 }
 
@@ -1492,12 +1659,57 @@ impl Render for RouteView {
         let can_update = selected.as_ref().is_some_and(|range| {
             range.start() == range.end()
                 || route.mode == Mode::Backfill
-                || route.period == Period::Day
+                || self.period == Period::Day
         });
         let amount_label = if route.mode == Mode::Daily {
             "偏移天数"
         } else {
             "区块天数"
+        };
+        let slot = self
+            .task_auto_scroll
+            .last_drag_position
+            .and_then(|position| {
+                task_insertion_slot(position, &self.task_scroll, self.tasks.len())
+            });
+        let periods = h_flex()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .bg(theme.muted)
+            .children(Period::ALL.map(|period| {
+                nav_button(period.label(), self.period == period).on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        view.select_period(period, window, cx);
+                    },
+                ))
+            }));
+        let hint = match (route.mode, self.period) {
+            (Mode::Daily, Period::Day) => self
+                .env
+                .get("TARGET_DATE")
+                .filter(|d| !d.is_empty())
+                .map(|d| format!("全局指定日期 {d} · 单项指定日期优先"))
+                .unwrap_or_else(|| "按卡片设置日期偏移，0 为今天，1 为昨天".into()),
+            (Mode::Daily, Period::Week | Period::Month) => format!(
+                "上个完整自然{}   {}",
+                self.period.label(),
+                self.period.range_text()
+            ),
+            (Mode::Daily, _) => format!(
+                "{}   ·   由平台向前计算{}",
+                self.period.range_text(),
+                self.period.label()
+            ),
+            (Mode::Backfill, Period::Day) => "按区块天数切分，包含起止日期".into(),
+            (Mode::Backfill, Period::Week | Period::Month) => format!(
+                "仅采区间内已结束的完整自然{}，最近优先",
+                self.period.label()
+            ),
+            (Mode::Backfill, Period::Last7 | Period::Last30) => format!(
+                "含首尾，每张卡每天一个任务，最近优先。平台按当天向前计算{}。",
+                self.period.label()
+            ),
         };
         let editor = v_flex()
             .size_full()
@@ -1508,11 +1720,31 @@ impl Render for RouteView {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(div().text_lg().font_semibold().child("任务清单"))
+                    .child(div().text_sm().font_medium().child("日期维度"))
+                    .child(periods),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(hint),
+            )
+            .child(
+                h_flex()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .pt_3()
+                    .justify_between()
+                    .child(div().text_base().font_semibold().child("任务清单"))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(
                         match &selected {
                             Some(range) => {
                                 format!("已选 {} / {}", range.clone().count(), self.tasks.len())
+                            }
+                            None if route.mode == Mode::Backfill
+                                && matches!(self.period, Period::Last7 | Period::Last30) =>
+                            {
+                                format!("{} 条配置", self.tasks.len())
                             }
                             None => format!("{} 条任务", self.tasks.len()),
                         },
@@ -1525,13 +1757,25 @@ impl Render for RouteView {
                     .items_end()
                     .child(div().flex_1().min_w_0().child(field(
                         "卡片 ID",
-                        Input::new(&self.card),
+                        NumberField {
+                            input: self.card.clone(),
+                            label: "卡片 ID",
+                            bounds: (1., route.mode.max_card_id().into()),
+                        },
                         cx,
                     )))
-                    .when(route.period == Period::Day, |this| {
+                    .when(self.period == Period::Day, |this| {
                         this.child(div().flex_1().min_w_0().child(field(
                             amount_label,
-                            Input::new(&self.amount),
+                            NumberField {
+                                input: self.amount.clone(),
+                                label: amount_label,
+                                bounds: if route.mode == Mode::Daily {
+                                    (0., 365.)
+                                } else {
+                                    (1., 366.)
+                                },
+                            },
                             cx,
                         )))
                     }),
@@ -1539,17 +1783,6 @@ impl Render for RouteView {
             .when(route.mode == Mode::Backfill, |this| {
                 this.child(self.date_editor(cx))
             })
-            .when(
-                route.mode == Mode::Daily && route.period != Period::Day,
-                |this| {
-                    this.child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("采集区间  {}", route.period.range_text())),
-                    )
-                },
-            )
             .child(
                 h_flex()
                     .gap_2()
@@ -1561,10 +1794,11 @@ impl Render for RouteView {
                             .icon(IconName::Plus)
                             .label("添加任务")
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.message = view
-                                    .edit_tasks(false, cx)
+                                let result = view.edit_tasks(false, cx);
+                                view.failed = result.is_err();
+                                view.message = result
                                     .err()
-                                    .unwrap_or_else(|| "已添加任务".to_owned());
+                                    .unwrap_or_else(|| "已添加任务 · 待保存".to_owned());
                                 cx.notify();
                             })),
                     )
@@ -1575,10 +1809,11 @@ impl Render for RouteView {
                             .label("更新选中")
                             .disabled(!can_update)
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.message = view
-                                    .edit_tasks(true, cx)
+                                let result = view.edit_tasks(true, cx);
+                                view.failed = result.is_err();
+                                view.message = result
                                     .err()
-                                    .unwrap_or_else(|| "已更新任务".to_owned());
+                                    .unwrap_or_else(|| "已更新任务 · 待保存".to_owned());
                                 cx.notify();
                             })),
                     )
@@ -1625,7 +1860,7 @@ impl Render for RouteView {
                             } else {
                                 "补采区间"
                             },
-                            (route.mode == Mode::Backfill && route.period == Period::Day)
+                            (route.mode == Mode::Backfill && self.period == Period::Day)
                                 .then_some("区块天数"),
                         )
                         .h(px(30.))
@@ -1638,6 +1873,25 @@ impl Render for RouteView {
                     .child(
                         v_flex()
                             .id("task-list")
+                            .track_scroll(&self.task_scroll)
+                            .on_drag_move(cx.listener(
+                                |view, event: &DragMoveEvent<DraggedRow>, _, cx| {
+                                    let position = event.event.position;
+                                    view.task_auto_scroll.last_drag_position = Some(position);
+                                    let delta = task_scroll_step(position, event.bounds);
+                                    view.task_auto_scroll.set(delta, cx, Self::scroll_tasks);
+                                    cx.notify();
+                                },
+                            ))
+                            .on_drop(cx.listener(|view, row: &DraggedRow, window, cx| {
+                                if let Some(slot) = task_insertion_slot(
+                                    window.mouse_position(),
+                                    &view.task_scroll,
+                                    view.tasks.len(),
+                                ) {
+                                    view.move_task(row.0, slot, window, cx);
+                                }
+                            }))
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
@@ -1654,7 +1908,7 @@ impl Render for RouteView {
                                 self.tasks
                                     .iter()
                                     .enumerate()
-                                    .map(|(index, task)| self.task_row(index, task, cx)),
+                                    .map(|(index, task)| self.task_row(index, task, slot, cx)),
                             ),
                     ),
             )
@@ -1663,7 +1917,7 @@ impl Render for RouteView {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("拖动手柄排序 · Shift + 点击连续选中"),
+                        .child("拖动排序 · 边缘自动滚动 · Shift + 点击连续选中"),
                 )
             });
 
@@ -1704,6 +1958,11 @@ impl Render for RouteView {
                                 div()
                                     .min_w_0()
                                     .id("launcher-status")
+                                    .text_color(if self.failed || self.load_failed {
+                                        theme.danger
+                                    } else {
+                                        theme.foreground
+                                    })
                                     .text_sm()
                                     .truncate()
                                     .child(self.message.clone())

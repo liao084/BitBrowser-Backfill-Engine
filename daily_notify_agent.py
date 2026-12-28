@@ -25,6 +25,8 @@ from typing import Any
 import requests
 from dotenv import dotenv_values
 
+from collection_dates import daily_target
+
 
 RUNTIME_DIR = (
     Path(sys.executable).resolve().parent
@@ -59,7 +61,7 @@ def setup_logging(log_dir: Path) -> None:
 def read_env(path: Path) -> dict[str, str]:
     return {
         key: value
-        for key, value in dotenv_values(path).items()
+        for key, value in dotenv_values(path, encoding="utf-8-sig").items()
         if key and value is not None
     }
 
@@ -80,37 +82,32 @@ def minutes_since_modified(path: Path) -> int | None:
     return max(0, math.floor((datetime.now() - modified_at).total_seconds() / 60))
 
 
-def expected_tasks(client_env: dict[str, str]) -> dict[str, dict[str, int]]:
-    """按 Dailyfill Launcher 配置还原本次任务及其展示信息。"""
+def expected_tasks(client_env: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """按日常采集的同一日期规则还原预期任务。"""
     tasks = json.loads(client_env.get("DAILY_TASKS", "[]"))
     if not isinstance(tasks, list) or not tasks:
         raise ValueError("DAILY_TASKS 必须是非空 JSON 数组")
-
-    expected: dict[str, dict[str, int]] = {}
+    today = date.today()
+    dimension = client_env.get("TIME_TYPE", "").strip() or "日"
+    target = client_env.get("TARGET_DATE", "").strip()
+    offset = int(client_env.get("TARGET_DATE_OFFSET_DAYS", "1"))
+    expected = {}
     for index, task in enumerate(tasks, start=1):
-        if not isinstance(task, dict):
-            raise ValueError(f"DAILY_TASKS 第 {index} 项必须是 JSON 对象")
         try:
-            card_id = int(task["card_id"])
-            offset_days = int(task["target_date_offset_days"])
-        except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(
-                f"DAILY_TASKS 第 {index} 项必须包含有效的 "
-                "card_id 和 target_date_offset_days"
-            ) from error
-        if card_id <= 0:
-            raise ValueError(f"DAILY_TASKS 第 {index} 项的 card_id 必须大于 0")
-        if offset_days < 0:
-            raise ValueError(
-                f"DAILY_TASKS 第 {index} 项的 target_date_offset_days 不能小于 0"
+            key, start, end = daily_target(task, dimension, today, target, offset)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"DAILY_TASKS 第 {index} 项卡片或日期无效") from exc
+        delta = (today - date.fromisoformat(start)).days
+        label = {"周": f"{start} 至 {end}", "月": start[:7]}.get(
+            dimension, f"{dimension} · {start}"
+        )
+        if dimension == "日":
+            label = (
+                start
+                if task.get("date") or target
+                else ("当天" if delta == 0 else f"前{delta}天")
             )
-
-        task_date = (date.today() - timedelta(days=offset_days)).strftime("%Y-%m-%d")
-        task_id = f"card-{card_id}_{task_date}"
-        expected[task_id] = {
-            "card_id": card_id,
-            "target_date_offset_days": offset_days,
-        }
+        expected[key] = {"card_id": int(task["card_id"]), "date_label": label}
     return expected
 
 
@@ -192,6 +189,8 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
     """巡检一个客户目录；未到 REPORT_READY_TIME 时返回 None。"""
     client_dir = env_path.parent
     client_env = read_env(env_path)
+    if client_env.get("RUN_MODE", "").strip() == "backfill":
+        return None
     customer_name = client_env.get("CUSTOMER_NAME", "").strip() or client_dir.name
 
     ready_time = client_env.get("REPORT_READY_TIME", "").strip()
@@ -405,8 +404,7 @@ def task_detail_line(task: dict[str, Any]) -> str:
         if task.get("task_name")
         else f"任务 {task['card_id']}"
     )
-    offset = task["target_date_offset_days"]
-    date_label = "当天" if offset == 0 else f"前{offset}天"
+    date_label = task["date_label"]
     line = f"{emoji} {task_label}｜{date_label}｜{status}"
     if status in ("重试中", "未完成"):
         if task["attempt"] is not None:

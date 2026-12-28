@@ -15,11 +15,11 @@ fn configure_theme(cx: &mut App) {
     Theme::update(cx, |theme| {
         for config in [&mut theme.light_theme, &mut theme.dark_theme] {
             let colors = &mut Rc::make_mut(config).colors;
-            colors.primary = Some("#1764c4".into());
-            colors.primary_hover = Some("#145bb3".into());
-            colors.primary_active = Some("#124f9a".into());
+            colors.primary = Some("#4759c5".into());
+            colors.primary_hover = Some("#3d4eb1".into());
+            colors.primary_active = Some("#354399".into());
             colors.primary_foreground = Some("#ffffff".into());
-            colors.ring = Some("#4285df".into());
+            colors.ring = Some("#7888e2".into());
         }
     });
     Theme::change(Theme::global(cx).mode, None, cx);
@@ -56,12 +56,12 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1080.), px(760.)),
+                    size(px(1120.), px(780.)),
                     cx,
                 ))),
-                window_min_size: Some(size(px(900.), px(600.))),
+                window_min_size: Some(size(px(900.), px(660.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("采集任务配置 · GPUI".into()),
+                    title: Some("Backfill  ·  采集工作台".into()),
                     ..Default::default()
                 }),
                 ..Default::default()

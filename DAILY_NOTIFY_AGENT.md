@@ -13,7 +13,7 @@ dailyfill/
 
   jd/
     235_客户1/
-      daily_engine.exe
+      collector.exe
       .env
       daily_run_status.json
       daily_results.jsonl
@@ -21,7 +21,7 @@ dailyfill/
 
   jd_douyin/
     218_客户2/
-      daily_engine.exe
+      collector.exe
       .env
       daily_run_status.json
       daily_results.jsonl
@@ -29,11 +29,7 @@ dailyfill/
 ```
 
 通知器会递归扫描 `dailyfill` 下所有名为 `.env` 的文件。每个 `.env` 所在目录就是一个客户任务目录。
-通知器会用 `DAILY_TASKS` 中每条任务的 `card_id` 和
-`target_date_offset_days` 还原当天应该出现的 `task_id`；这两个字段
-缺失或无效时，该客户会显示为“配置异常”。
-
-这比 `daily_engine.py` 支持的日期配置更窄：通知器当前不解析单任务 `date`、全局 `TARGET_DATE` 或全局 `TARGET_DATE_OFFSET_DAYS`。需要进入通知汇总的客户应保留 Launcher 生成的逐任务 `target_date_offset_days`，否则通知器可能与 Engine 实际执行日期不一致。
+通知器按当前采集日、`TIME_TYPE` 和 `DAILY_TASKS` 还原预期任务。日维度使用与引擎一致的指定日期和偏移优先级。周、月、近7天、近30天使用相同的自然周期和账本 ID。明确标记 `RUN_MODE=backfill` 的客户会跳过。旧周、月目录如需通知，请核对通知器配置的扫描根目录是否覆盖它们。
 
 ## 客户 .env 需要增加的字段
 

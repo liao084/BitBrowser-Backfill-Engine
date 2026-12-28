@@ -75,6 +75,8 @@ Thumbs.db
 !/launcher-gpui/
 !/launcher-gpui/Cargo.toml
 !/launcher-gpui/Cargo.lock
+!/launcher-gpui/build.rs
+!/launcher-gpui/launcher.rc
 !/launcher-gpui/README.md
 !/launcher-gpui/*.sh
 !/launcher-gpui/*.plist

@@ -3354,6 +3354,7 @@ name = "launcher-gpui"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "embed-resource",
  "gpui-kit",
  "indexmap",
  "rust-embed",

@@ -53,3 +53,12 @@ sh build-windows.sh
 产物位于 `dist/windows/Launcher GPUI.exe`。它使用 GPUI 的开发构建，在 Windows 启动时从 EXE 内嵌的源码编译着色器。`vendor/gpui-pre-windows` 基于 crates.io 的 `gpui-pre-windows` 0.3.12，修改 `directx_renderer.rs` 以移除运行时对构建机源码路径的依赖。EXE 文件头、GUI 子系统和图标可在 Mac 上检查。目标机上的渲染、配置保存、引擎同步与启动需要 Windows 实测。
 
 Windows 上如果启动时发生 Rust panic，可在 `%TEMP%\launcher-gpui-error.log` 查看错误详情。
+
+### Windows 首屏验收
+
+`build.rs` 给 Windows 版 `launcher-gpui` 嵌入图标资源 1，并将默认栈预留设为 8 MiB。初始提交量沿用链接器默认值。MSVC 构建用 `/STACK:8388608`，MinGW 构建用 `-Wl,--stack,8388608`。主线程读取 EXE 头中的栈设置，无需设置 `RUST_MIN_STACK`。
+
+1. 在 Windows 的新空目录解压完整测试包，保留随包提供的两份示例配置。不要复制客户目录、账户或已有的 `.env`。
+2. 检查 EXE 图标，双击 `Launcher GPUI.exe`。确认首屏文字、控件完整显示，等待至少 30 秒，窗口仍能响应。
+3. 切换日常和历史模式，检查五个日期按钮，调整窗口大小再关闭。全程无需保存配置或启动采集。
+4. 如窗口闪退，查看“事件查看器 → Windows 日志 → 应用程序”中的异常代码。栈溢出为 `0xC00000FD`，可能没有 Rust panic 日志。

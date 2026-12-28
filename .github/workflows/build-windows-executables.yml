@@ -107,3 +107,11 @@ jobs:
           path: deployment/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload standalone Launcher GPUI
+        uses: actions/upload-artifact@v7
+        with:
+          name: launcher-gpui-windows
+          path: deployment/Launcher GPUI.exe
+          if-no-files-found: error
+          retention-days: 30

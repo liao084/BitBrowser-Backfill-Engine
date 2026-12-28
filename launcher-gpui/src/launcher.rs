@@ -1677,7 +1677,8 @@ impl Render for RouteView {
             .p_1()
             .rounded_md()
             .bg(theme.muted)
-            .children(Period::ALL.map(|period| {
+            // Avoid a large temporary [Button; 5] on the Windows UI thread.
+            .children(Period::ALL.into_iter().map(|period| {
                 nav_button(period.label(), self.period == period).on_click(cx.listener(
                     move |view, _, window, cx| {
                         view.select_period(period, window, cx);

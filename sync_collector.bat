@@ -1,27 +1,33 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
-set "SOURCE=%~dp0_release\collector.exe"
-if not exist "%SOURCE%" (
-    echo [ERROR] 找不到 "%SOURCE%"
-    pause
-    exit /b 1
-)
-set /a UPDATED=0, FAILED=0
-rem 仅同步采集器。旧部署须先用 GPUI 保存模式与维度。
-for %%M in (dailyfill backfill dailyfill_by_week dailyfill_by_month backfill_by_week backfill_by_month) do (
-    if exist "%~dp0%%M\" for /r "%~dp0%%M" %%F in (.env) do (
-        if exist "%%~fF" (
-            copy /b /y "%SOURCE%" "%%~dpFcollector.exe" >nul
-            if errorlevel 1 (
-                echo [ERROR] %%~dpF
-                set /a FAILED+=1
-            ) else (
-                set /a UPDATED+=1
-            )
-        )
-    )
-)
-echo 已更新 %UPDATED% 个客户，失败 %FAILED% 个。旧配置请先在 GPUI 保存后再运行。
+set "DEPLOY_ROOT=%~dp0"
+rem 仅更新两棵目录树中的采集器。跳过临时目录和重解析点，不修改 .env。
+powershell.exe -NoProfile -NonInteractive -Command ^
+  "$ErrorActionPreference = 'Stop'; $updated = 0; $failed = 0;" ^
+  "function Linked($item) { return ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }" ^
+  "$release = Get-Item -LiteralPath (Join-Path $env:DEPLOY_ROOT '_release') -Force;" ^
+  "if (Linked $release) { throw 'Invalid _release' }" ^
+  "$source = Get-Item -LiteralPath (Join-Path $release.FullName 'collector.exe') -Force;" ^
+  "if ($source.PSIsContainer -or (Linked $source)) { throw 'Invalid collector.exe' }" ^
+  "$queue = New-Object System.Collections.Queue;" ^
+  "foreach ($mode in 'dailyfill','backfill') {" ^
+  "  $root = Join-Path $env:DEPLOY_ROOT $mode; if (Test-Path -LiteralPath $root -PathType Container) { $queue.Enqueue((Get-Item -LiteralPath $root -Force)) }" ^
+  "}" ^
+  "while ($queue.Count) {" ^
+  "  $parent = $queue.Dequeue(); if (Linked $parent) { continue }" ^
+  "  foreach ($dir in Get-ChildItem -LiteralPath $parent.FullName -Force -Directory) {" ^
+  "    if ((Linked $dir) -or $dir.Name -match '^(?:[.~]|(?:_release|_?temp|_?tmp|__pycache__)$)|\.tmp$') { continue }" ^
+  "    $queue.Enqueue($dir); $cfg = Join-Path $dir.FullName '.env';" ^
+  "    if (-not (Test-Path -LiteralPath $cfg -PathType Leaf) -or (Linked (Get-Item -LiteralPath $cfg -Force))) { continue }" ^
+  "    $dest = Join-Path $dir.FullName 'collector.exe';" ^
+  "    try {" ^
+  "      if ((Test-Path -LiteralPath $dest) -and (Linked (Get-Item -LiteralPath $dest -Force))) { throw 'Linked target' }" ^
+  "      [IO.File]::Copy($source.FullName, $dest, $true); $updated++" ^
+  "    } catch { $failed++; Write-Warning $dir.FullName }" ^
+  "  }" ^
+  "}" ^
+  "Write-Host ('Updated {0}, failed {1}' -f $updated, $failed); exit $failed"
+set "RESULT=%ERRORLEVEL%"
 pause
-exit /b %FAILED%
+exit /b %RESULT%

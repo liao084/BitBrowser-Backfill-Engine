@@ -62,9 +62,9 @@ def main() -> int:
         if not path.is_file():
             raise FileNotFoundError(f"未找到 {path}，请在程序同目录配置 .env")
         values = dotenv_values(path, interpolate=False, encoding="utf-8-sig")
-        mode = (values.get("RUN_MODE") or "").strip()
+        mode = (values.get("RUN_MODE", "dailyfill") or "").strip()
         if mode not in ("dailyfill", "backfill"):
-            raise ValueError(".env 必须指定 RUN_MODE=dailyfill 或 RUN_MODE=backfill")
+            raise ValueError(".env 的 RUN_MODE 仅支持 dailyfill 或 backfill")
         with _run_log(mode):
             try:
                 dimension = (values.get("TIME_TYPE") or "").strip()

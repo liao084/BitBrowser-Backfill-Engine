@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import subprocess
 import tempfile
 import time
 import unittest
@@ -236,11 +237,90 @@ class CollectorTests(unittest.TestCase):
         self.configure("backfill", "周")
         self.assertIsNone(notify.inspect_client(self.env, {}))
 
+    def test_legacy_env_defaults_in_actual_entry(self):
+        for mode, dimension, expected in [
+            ("", "'日'", "日"),
+            ("", "", "日"),
+            ("' dailyfill '", '" 近30天 "', "近30天"),
+        ]:
+            self.configure(mode, dimension)
+            with patch.dict(os.environ, {"RUN_MODE": "backfill"}):
+                actual_mode, actual_period, tasks = self.plan()
+            self.assertEqual((actual_mode, actual_period), ("dailyfill", expected))
+            self.assertEqual(
+                list(notify.expected_tasks(notify.read_env(self.env))),
+                [task["task_id"] for task in tasks],
+            )
+
+    def test_notification_tree_scope(self):
+        for name in (
+            "dailyfill/dailyfill_by_week/a",
+            "backfill/group/a",
+            "dailyfill/_release/skip",
+            "backfill/.cache/skip",
+            "backfill/tmp/skip",
+            "dailyfill_by_week/old",
+            "other/skip",
+            "dailyfill",
+        ):
+            folder = self.root / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / ".env").write_text("TIME_TYPE='日'", encoding="utf-8")
+        first = self.root / "dailyfill/dailyfill_by_week/a/.env"
+        second = self.root / "backfill/group/a/.env"
+        if os.name != "nt":
+            (self.root / "dailyfill/link").symlink_to(self.root / "other")
+            (self.root / "backfill/env-link").mkdir()
+            (self.root / "backfill/env-link/.env").symlink_to(first)
+        settings = self.root / "dailyfill/notify_agent.env"
+        settings.write_text("CLIENTS_ROOT=", encoding="utf-8")
+        cfg = notify.load_config(settings)
+        self.assertEqual(
+            set(notify.client_files(cfg["clients_root"])),
+            {first.resolve(), second.resolve()},
+        )
+        self.assertEqual(
+            notify.client_files(self.root / "dailyfill", single_tree=True), [first]
+        )
+        first.write_text("RUN_MODE=' backfill '", encoding="utf-8")
+        self.assertIsNone(notify.inspect_client(first, cfg))
+        for bad in ("RUN_MODE=other", "RUN_MODE=", "TIME_TYPE=年"):
+            second.write_text(bad, encoding="utf-8")
+            self.assertEqual(
+                notify.inspect_client_safe(second, cfg)["status"], "配置异常"
+            )
+        second.write_text(
+            "TIME_TYPE='日'\nREPORT_READY_TIME=00:00\nDAILY_TASKS='[{\"card_id\":9}]'",
+            encoding="utf-8",
+        )
+        with (
+            patch.object(notify, "send_feishu") as send,
+            patch.object(notify, "build_card", wraps=notify.build_card) as build,
+        ):
+            notify.run_once(cfg)
+        send.assert_called_once()
+        included = build.call_args.args[0]
+        self.assertEqual(len(included), 1)
+        self.assertEqual(included[0]["total"], 1)
+        first.write_text(second.read_text(encoding="utf-8"), encoding="utf-8")
+        with (
+            patch.object(notify, "send_feishu"),
+            patch.object(notify, "build_card", wraps=notify.build_card) as build,
+        ):
+            notify.run_once(cfg)
+        self.assertEqual(
+            {item["customer"] for item in build.call_args.args[0]},
+            {
+                str(first.parent.relative_to(self.root)),
+                str(second.parent.relative_to(self.root)),
+            },
+        )
+
     def test_invalid_configuration_fails_before_browser(self):
         self.assertEqual(collector.main(), 1)
         self.assertIn(".env", self.error.call_args.args[0])
         for mode, dimension, field in [
-            ("", "日", "RUN_MODE"),
+            ("'  '", "日", "RUN_MODE"),
             ("daily", "月", "RUN_MODE"),
             ("backfill", "", "TIME_TYPE"),
             ("dailyfill", "年", "TIME_TYPE"),
@@ -453,6 +533,59 @@ class CollectorTests(unittest.TestCase):
         for core in (daily.DailyEngine, history.BackfillEngine):
             with self.subTest(core=core), self.assertLogs("BackfillEngine"):
                 asyncio.run(asyncio.wait_for(run_pool(core), timeout=5))
+
+
+@unittest.skipUnless(os.name == "nt", "requires Windows cmd and directory junctions")
+class DistributionTests(unittest.TestCase):
+    def test_sync_collector_two_roots(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script = "sync_collector.bat"
+        (root / script).write_bytes(Path(__file__).with_name(script).read_bytes())
+        (root / "_release").mkdir()
+        (root / "_release/collector.exe").write_bytes(b"offline fixture")
+        valid = ("dailyfill/dailyfill_by_week/team A", "backfill/nested/team A")
+        ignored = (
+            "dailyfill_by_week/old",
+            "dailyfill/_release/skip",
+            "backfill/tmp/skip",
+            "backfill/.cache/skip",
+            "other/external",
+            "dailyfill",
+        )
+        for name in (*valid, *ignored):
+            directory = root / name
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / ".env").write_bytes(b"RUN_MODE=dailyfill")
+            (directory / "collector.exe").write_bytes(b"old")
+
+        def run(*args):
+            result = subprocess.run(
+                [os.environ["COMSPEC"], "/d", "/c", *args],
+                cwd=root,
+                input=b"\r\n",
+                capture_output=True,
+                timeout=40,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+        link = root / "dailyfill/redirect"
+        run("mklink", "/J", str(link), str(root / "other"))
+        try:
+            output = run(script)
+            self.assertIn(b"Updated 2, failed 0", output)
+            self.assertEqual(
+                set(notify.client_files(root)), {root / n / ".env" for n in valid}
+            )
+            for name in (*valid, *ignored):
+                expected = b"offline fixture" if name in valid else b"old"
+                self.assertEqual((root / name / "collector.exe").read_bytes(), expected)
+                self.assertEqual(
+                    (root / name / ".env").read_bytes(), b"RUN_MODE=dailyfill"
+                )
+        finally:
+            link.rmdir()
 
 
 if __name__ == "__main__":

@@ -746,7 +746,7 @@ Daily 只在至少一个平台预检成功后挂载 Context 新页面观察器�
 
 ### 单机飞书巡检器
 
-`daily_notify_agent.py` 不接入浏览器，也不读取内存中的任务池。它以文件为边界，递归扫描本机 `dailyfill` 下每个客户目录的 `.env`：
+`daily_notify_agent.py` 不接入浏览器，也不读取内存中的任务池。它以文件为边界，在部署目录的 `dailyfill/` 和 `backfill/` 中递归查找客户 `.env`，按 `RUN_MODE` 筛选日常客户（缺省为日常）。
 
 1. `REPORT_READY_TIME` 未到的客户不纳入本次通知；
 2. 用 `collection_dates.daily_target` 还原当前维度应有的 `task_id`；字段缺失或无效时将该客户标记为配置异常；

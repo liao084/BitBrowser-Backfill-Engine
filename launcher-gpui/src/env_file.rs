@@ -86,6 +86,14 @@ impl EnvFile {
                         .to_owned();
                 }
             }
+            if assignment
+                .split('#')
+                .next()
+                .is_some_and(|s| s.trim() == "RUN_MODE")
+            {
+                // A bare key is explicitly invalid, unlike a missing legacy field.
+                entry.key = "RUN_MODE".to_owned();
+            }
             entries.push(entry);
         }
         Ok(Self { entries })

@@ -3,10 +3,12 @@ use crate::platforms::{BACKFILL_PLATFORM_NAMES, MARKERS};
 use chrono::{Datelike, Days, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Mode {
@@ -100,91 +102,185 @@ impl Period {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Route {
     pub mode: Mode,
-    pub directory: Directory,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum Directory {
-    Main,
-    Weekly,
-    Monthly,
+    pub period: Period,
 }
 
 impl Route {
-    pub fn root(self, parent: &Path) -> PathBuf {
-        let suffix = match self.directory {
-            Directory::Main => "",
-            Directory::Weekly => "_by_week",
-            Directory::Monthly => "_by_month",
+    pub fn classify(env: &EnvFile) -> Result<Self, String> {
+        let mode = match env.get("RUN_MODE").map(str::trim) {
+            None | Some("dailyfill") => Mode::Daily,
+            Some("backfill") => Mode::Backfill,
+            _ => return Err("RUN_MODE 应为 dailyfill 或 backfill".into()),
         };
-        parent.join(format!("{}{suffix}", self.mode.folder()))
-    }
-
-    pub fn period(self, env: &EnvFile) -> Result<Period, String> {
-        if let Some(mode) = env.get("RUN_MODE").filter(|m| !m.is_empty()) {
-            if mode != self.mode.folder() {
-                return Err(format!("RUN_MODE 与当前目录不匹配，请检查 {mode} 配置"));
-            }
+        let label = env.get("TIME_TYPE").unwrap_or("").trim();
+        let period = if label.is_empty() && mode == Mode::Daily {
+            Period::Day
         } else {
-            // 旧专用入口曾忽略模板默认的日维度。
-            match self.directory {
-                Directory::Weekly => return Ok(Period::Week),
-                Directory::Monthly => return Ok(Period::Month),
-                Directory::Main => {}
-            }
-        }
-        let label = env
-            .get("TIME_TYPE")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("日");
-        Period::ALL
-            .into_iter()
-            .find(|p| p.label() == label)
-            .ok_or_else(|| "TIME_TYPE 应为日、周、月、近7天或近30天".into())
-    }
-
-    pub fn configure(self, period: Period, env: &mut EnvFile) {
-        env.set("RUN_MODE", self.mode.folder());
-        env.set("TIME_TYPE", period.label());
-    }
-
-    pub fn load(self, parent: &Path) -> Result<Deployment, String> {
-        let base = self.mode.folder();
-        let root = self.root(parent);
-        let filename = format!("{base}_launcher_config.json");
-        let local_path = root.join("_release").join(&filename);
-        let base_path = parent.join(base).join("_release").join(filename);
-        let (config, configured, path) = match read_config(&local_path) {
-            Ok(config) => (config, true, local_path),
-            Err(ReadConfigError::Missing) if self.directory != Directory::Main => (
-                read_config(&base_path).map_err(|err| err.message(&base_path))?,
-                false,
-                base_path,
-            ),
-            Err(err) => return Err(err.message(&local_path)),
+            Period::ALL
+                .into_iter()
+                .find(|p| p.label() == label)
+                .ok_or("TIME_TYPE 应为日、周、月、近7天或近30天")?
         };
-        let engine = "collector.exe".to_owned();
-        let directories = discover(&root)?;
-        let mut names: BTreeSet<String> = directories.keys().cloned().collect();
-        if configured {
-            names.extend(
-                config
-                    .customers
-                    .iter()
-                    .filter_map(|value| value.get("name")?.as_str())
-                    .map(str::to_owned),
-            );
-        }
+        Ok(Self { mode, period })
+    }
+
+    pub fn configure(self, env: &mut EnvFile) {
+        env.set("RUN_MODE", self.mode.folder());
+        env.set("TIME_TYPE", self.period.label());
+    }
+
+    pub fn load(self, parent: &Path, catalog: Rc<RefCell<Catalog>>) -> Result<Deployment, String> {
+        let base = self.mode.folder();
+        let root = parent.join(base);
+        let path = root
+            .join("_release")
+            .join(format!("{base}_launcher_config.json"));
+        check_path(parent, &path)?;
+        let config = read_config(&path).map_err(|err| err.message(&path))?;
         Ok(Deployment {
             route: self,
             root,
             path,
-            engine,
+            engine: "collector.exe".into(),
             config,
-            directories,
-            names: names.into_iter().collect(),
+            catalog,
         })
     }
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    // Deployment-relative paths are unique even across roots and nested groups.
+    entries: BTreeMap<String, (Route, EnvFile)>,
+    selected: HashMap<Route, String>,
+    pub issues: Vec<String>,
+}
+
+impl Catalog {
+    pub fn refresh(&mut self, parent: &Path) {
+        self.entries.clear();
+        self.issues.clear();
+        for mode in Mode::ALL {
+            let root = parent.join(mode.folder());
+            match fs::symlink_metadata(&root) {
+                Ok(info) if info.is_dir() && !linked(&info) => self.walk(&root, mode.folder()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                _ => self
+                    .issues
+                    .push(format!("{} 不是可用的普通目录", mode.folder())),
+            }
+        }
+        self.selected
+            .retain(|route, key| self.entries.get(key).is_some_and(|(r, _)| r == route));
+    }
+
+    fn walk(&mut self, dir: &Path, prefix: &str) {
+        let Ok(children) = fs::read_dir(dir) else {
+            self.issues.push(format!("无法读取目录 {prefix}"));
+            return;
+        };
+        for entry in children {
+            let Ok(entry) = entry else {
+                self.issues.push(format!("无法读取 {prefix} 下的目录项"));
+                continue;
+            };
+            let path = entry.path();
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if excluded(&name) {
+                continue;
+            }
+            let Ok(info) = fs::symlink_metadata(&path) else {
+                self.issues.push(format!("无法读取 {prefix}/{name}"));
+                continue;
+            };
+            if !info.is_dir() || linked(&info) {
+                continue;
+            }
+            let id = format!("{prefix}/{name}");
+            let file = path.join(".env");
+            match fs::symlink_metadata(&file) {
+                Ok(m) if m.is_file() && !linked(&m) => {
+                    match EnvFile::read(&file)
+                        .map_err(|_| "无法解析 .env".to_owned())
+                        .and_then(|env| Ok((Route::classify(&env)?, env)))
+                    {
+                        Ok(record) => {
+                            self.entries.insert(id.clone(), record);
+                        }
+                        Err(err) => self.issues.push(format!("{id}：{err}")),
+                    }
+                }
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    self.issues.push(format!("{id}：无法读取 .env"))
+                }
+                _ => {}
+            }
+            self.walk(&path, &id);
+        }
+    }
+
+    pub fn route_for(&self, id: &str) -> Option<Route> {
+        self.entries.get(id).map(|(route, _)| *route)
+    }
+    fn names(&self, route: Route) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|(_, (r, _))| *r == route)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn remember(&mut self, route: Route, id: &str) {
+        if self.entries.get(id).is_some_and(|(r, _)| *r == route) {
+            self.selected.insert(route, id.to_owned());
+        }
+    }
+}
+
+fn linked(info: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT includes junctions.
+        info.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        info.file_type().is_symlink()
+    }
+}
+
+fn excluded(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with(['.', '~'])
+        || matches!(
+            lower.as_str(),
+            "_release" | "tmp" | "temp" | "_tmp" | "_temp" | "__pycache__"
+        )
+        || lower.ends_with(".tmp")
+}
+
+// Recheck each component before using a cached path, including the physical root.
+fn check_path(parent: &Path, path: &Path) -> Result<(), String> {
+    let mut current = parent.to_owned();
+    for part in path
+        .strip_prefix(parent)
+        .map_err(|_| "路径超出部署目录")?
+        .components()
+    {
+        let std::path::Component::Normal(part) = part else {
+            return Err("无效的客户路径".into());
+        };
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(m) if linked(&m) => return Err("路径包含符号链接或目录联接".into()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -229,8 +325,7 @@ pub struct Deployment {
     pub path: PathBuf,
     pub engine: String,
     config: LauncherConfig,
-    directories: BTreeMap<String, PathBuf>,
-    pub names: Vec<String>,
+    pub catalog: Rc<RefCell<Catalog>>,
 }
 
 pub enum SaveOutcome {
@@ -244,61 +339,103 @@ impl Deployment {
         &self.config.platforms
     }
 
-    pub fn validate_new_customer(&self, name: &str) -> Result<(), String> {
-        if !valid_name(name) {
-            return Err("请输入有效的客户目录名".to_owned());
+    pub fn names(&self) -> Vec<String> {
+        self.catalog.borrow().names(self.route)
+    }
+
+    pub fn selection(&self) -> String {
+        let catalog = self.catalog.borrow();
+        catalog
+            .selected
+            .get(&self.route)
+            .filter(|id| {
+                catalog
+                    .entries
+                    .get(*id)
+                    .is_some_and(|(r, _)| *r == self.route)
+            })
+            .cloned()
+            .or_else(|| {
+                catalog
+                    .entries
+                    .iter()
+                    .find(|(_, (r, _))| *r == self.route)
+                    .map(|(id, _)| id.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn remember(&self, id: &str) {
+        self.catalog.borrow_mut().remember(self.route, id);
+    }
+
+    pub fn new_customer(&self, name: &str) -> Result<String, String> {
+        if !valid_name(name) || excluded(name) {
+            return Err("请输入有效且非保留的客户目录名".to_owned());
         }
-        let directories = discover(&self.root)?;
+        let key = format!("{}/{}", self.route.mode.folder(), name);
         if self
-            .names
-            .iter()
-            .chain(directories.keys())
-            .any(|existing| existing.eq_ignore_ascii_case(name))
+            .catalog
+            .borrow()
+            .entries
+            .keys()
+            .any(|id| id.eq_ignore_ascii_case(&key))
         {
-            return Err("该客户已存在，请从列表载入".to_owned());
+            return Err("该客户路径已存在，请从对应分类载入".to_owned());
         }
+        check_path(self.parent(), &self.root)?;
         match fs::symlink_metadata(self.root.join(name)) {
             Ok(_) => Err("该客户目录已存在，请使用其他名称".to_owned()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(key),
             Err(error) => Err(format!("无法检查客户目录：{error}")),
         }
     }
 
-    pub fn customer_config_path(&self, name: &str) -> Result<PathBuf, String> {
-        let mut directories = discover(&self.root)?;
-        let directory = directories
-            .remove(name)
-            .unwrap_or_else(|| self.root.join(name));
-        Ok(directory.join(".env"))
+    pub fn parent(&self) -> &Path {
+        self.root.parent().expect("deployment root has a parent")
     }
 
-    pub fn load_customer(&self, name: &str) -> Result<(EnvFile, Vec<Task>), String> {
-        if !name.is_empty() && !valid_name(name) {
-            return Err("请输入有效的客户目录名".to_owned());
+    pub fn customer_config_path(&self, id: &str) -> Result<PathBuf, String> {
+        if !self.catalog.borrow().entries.contains_key(id) && self.new_customer(leaf(id))? != id {
+            return Err("无效的客户路径，请刷新客户".into());
         }
-        let mut env = if name.is_empty() {
-            EnvFile::default()
-        } else {
-            let directories = discover(&self.root)?;
-            if self.directories.contains_key(name) && !directories.contains_key(name) {
-                return Err("找不到已移除的客户目录".to_owned());
-            }
-            let path = directories
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| self.root.join(name));
-            if fs::symlink_metadata(&path).is_ok_and(|info| info.file_type().is_symlink()) {
-                return Err("客户目录不能是符号链接".to_owned());
-            }
-            EnvFile::read(&path.join(".env"))?
+        let mut path = self.parent().to_owned();
+        path.extend(id.split('/'));
+        path.push(".env");
+        check_path(self.parent(), &path)?;
+        Ok(path)
+    }
+
+    pub fn load_customer(&self, id: &str) -> Result<(EnvFile, Vec<Task>), String> {
+        let mut env = match self.catalog.borrow().entries.get(id) {
+            Some((route, env)) if *route == self.route => env.clone(),
+            Some(_) => return Err("客户分类已更改，请刷新客户".into()),
+            None if id.is_empty() || self.new_customer(leaf(id))? == id => EnvFile::default(),
+            None => return Err("找不到客户路径，请刷新客户".into()),
         };
-        let customer = self
-            .config
-            .customers
-            .iter()
-            .find(|item| item.get("name").and_then(Value::as_str) == Some(name));
+        self.route.configure(&mut env);
+        // A legacy template keyed by leaf name must not populate another
+        // customer's fields when the name occurs in multiple groups.
+        let name = leaf(id);
+        let unique = !id.is_empty()
+            && !self
+                .catalog
+                .borrow()
+                .entries
+                .iter()
+                .any(|(other, (route, _))| {
+                    route.mode == self.route.mode
+                        && other != id
+                        && leaf(other).eq_ignore_ascii_case(name)
+                });
+        let by_name = |key: &str| {
+            self.config
+                .customers
+                .iter()
+                .find(|item| item.get("name").and_then(Value::as_str) == Some(key))
+        };
+        let customer = by_name(id).or_else(|| if unique { by_name(name) } else { None });
         let common = [
-            ("TIME_TYPE", "time_type", "日"),
             ("BITE_ID", "bite_id", ""),
             ("MAX_ATTEMPTS", "max_attempts", "5"),
             (
@@ -392,55 +529,54 @@ impl Deployment {
         Ok((env, tasks))
     }
 
-    pub fn save(&self, name: &str, env: &EnvFile, start: bool) -> Result<SaveOutcome, String> {
-        self.route.period(env)?;
-        if env.get("RUN_MODE").is_none_or(str::is_empty)
-            || env.get("TIME_TYPE").is_none_or(str::is_empty)
+    pub fn save(&mut self, name: &str, env: &EnvFile, start: bool) -> Result<SaveOutcome, String> {
+        let route = Route::classify(env)?;
+        if route.mode != self.route.mode
+            || env.get("RUN_MODE").is_none()
+            || env.get("TIME_TYPE").is_none_or(|v| v.trim().is_empty())
         {
             return Err("请先设置采集模式和时间维度".into());
         }
-        if !valid_name(name) {
-            return Err("客户名不能为空，且须符合 Windows 文件名规则".to_owned());
-        }
-        let dirs = discover(&self.root)?;
-        if self.directories.contains_key(name) && !dirs.contains_key(name) {
-            return Err("客户目录已移除，请重新加载入口".to_owned());
-        }
-        let dir = dirs
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| self.root.join(name));
-        match fs::symlink_metadata(&dir) {
-            Ok(info) if !info.is_dir() || info.file_type().is_symlink() => {
-                return Err("客户路径必须是部署目录内的普通目录".to_owned());
+        let path = self.customer_config_path(name)?;
+        let dir = path.parent().unwrap().to_owned();
+        let exists = self.catalog.borrow().entries.contains_key(name);
+        if exists {
+            let original = self.catalog.borrow();
+            if !path.is_file()
+                || EnvFile::read(&path)?.render() != original.entries[name].1.render()
+            {
+                return Err("客户目录或配置已变化，请刷新客户后重试".into());
             }
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&dir).map_err(|err| err.to_string())?
-            }
-            Err(err) => return Err(err.to_string()),
         }
-        let root = self.root.canonicalize().map_err(|err| err.to_string())?;
-        let dir = dir.canonicalize().map_err(|err| err.to_string())?;
-        if !dir.starts_with(&root) || dir == root {
-            return Err("客户目录超出部署范围".to_owned());
-        }
+        // Match the canonical paths returned by Windows process enumeration.
+        let root = &self.root;
+        let dir = if exists {
+            dir.canonicalize().map_err(|err| err.to_string())?
+        } else {
+            root.canonicalize()
+                .map_err(|err| err.to_string())?
+                .join(leaf(name))
+        };
         let target = dir.join(&self.engine);
+        check_path(self.parent(), &path.with_file_name(&self.engine))?;
         let running = crate::engine::is_running(&target)?;
         if start && running {
             return Err("该客户的引擎正在运行".to_owned());
         }
-        let shared = self
-            .root
-            .parent()
-            .unwrap()
-            .join("_release")
-            .join(&self.engine);
+        let shared = self.parent().join("_release").join(&self.engine);
+        check_path(self.parent(), &shared)?;
         let source = if shared.try_exists().map_err(|e| e.to_string())? {
             shared
         } else {
             root.join("_release").join(&self.engine)
         };
+        check_path(self.parent(), &source)?;
+        if !exists {
+            if start && !source.is_file() {
+                return Err("缺少采集引擎".into());
+            }
+            fs::create_dir(&dir).map_err(|err| err.to_string())?;
+        }
         let mut sync = None;
         if !running {
             match fs::File::open(&source) {
@@ -470,6 +606,12 @@ impl Deployment {
         };
         temp.persist(&env_path)
             .map_err(|err| format!("保存 .env 失败：{err}"))?;
+        self.route = route;
+        let mut catalog = self.catalog.borrow_mut();
+        catalog.entries.insert(name.into(), (route, env.clone()));
+        catalog.selected.retain(|_, id| id != name);
+        catalog.remember(route, name);
+        drop(catalog);
         if start {
             return Ok(match crate::engine::launch(&target, &dir) {
                 Ok(()) => SaveOutcome::Started(format!("已保存并启动 · {name}")),
@@ -500,34 +642,8 @@ fn valid_name(name: &str) -> bool {
             .any(|ch| ch.is_control() || "<>:\"/\\|?*".contains(ch))
 }
 
-fn discover(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
-    fn walk(path: &Path, root: &Path, found: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
-        for entry in
-            fs::read_dir(path).map_err(|err| format!("扫描 {} 失败：{err}", path.display()))?
-        {
-            let entry = entry.map_err(|err| err.to_string())?;
-            if entry.file_type().map_err(|err| err.to_string())?.is_dir() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.eq_ignore_ascii_case("_release") {
-                    walk(&entry.path(), root, found)?;
-                }
-            }
-        }
-        if path != root && path.join(".env").is_file() {
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if let Some(other) = found.insert(name.clone(), path.to_owned()) {
-                return Err(format!(
-                    "客户 {name} 重名：{} 与 {}",
-                    other.display(),
-                    path.display()
-                ));
-            }
-        }
-        Ok(())
-    }
-    let mut found = BTreeMap::new();
-    walk(root, root, &mut found)?;
-    Ok(found)
+pub fn leaf(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -633,10 +749,11 @@ mod tests {
             .unwrap();
             let route = Route {
                 mode,
-                directory: Directory::Main,
+                period: Period::Day,
             };
-            let deployment = route.load(parent.path()).unwrap();
-            let (mut env, _) = deployment.load_customer("demo").unwrap();
+            let mut deployment = route.load(parent.path(), Default::default()).unwrap();
+            let id = deployment.new_customer("demo").unwrap();
+            let (mut env, _) = deployment.load_customer(&id).unwrap();
             env.set("EXTRA", "preserved");
             env.set(
                 task_key(mode),
@@ -647,14 +764,14 @@ mod tests {
                 },
             );
             for period in Period::ALL {
-                route.configure(period, &mut env);
-                deployment.save("demo", &env, false).unwrap();
-                let (saved, tasks) = deployment.load_customer("demo").unwrap();
+                Route { mode, period }.configure(&mut env);
+                deployment.save(&id, &env, false).unwrap();
+                let (saved, tasks) = deployment.load_customer(&id).unwrap();
                 assert_eq!(saved.get("RUN_MODE"), Some(mode.folder()));
                 assert_eq!(saved.get("TIME_TYPE"), Some(period.label()));
                 assert_eq!(saved.get("EXTRA"), Some("preserved"));
                 assert_eq!(saved.get("MAX_ATTEMPTS"), Some("5"));
-                assert_eq!(route.period(&saved).unwrap(), period);
+                assert_eq!(Route::classify(&saved).unwrap().period, period);
                 assert_eq!(tasks[0].card(), 101);
                 assert_eq!(
                     fs::read(root.join("demo/collector.exe")).unwrap(),
@@ -669,11 +786,11 @@ mod tests {
     fn rolling_backfill_keeps_explicit_bounds() {
         let route = Route {
             mode: Mode::Backfill,
-            directory: Directory::Main,
+            period: Period::Day,
         };
         for period in [Period::Last7, Period::Last30] {
             let mut env = EnvFile::default();
-            route.configure(period, &mut env);
+            Route { period, ..route }.configure(&mut env);
             for (start, end) in [
                 ("2026-12-21", "2026-12-27"),
                 ("2024-02-29", "2024-02-29"),
@@ -685,7 +802,7 @@ mod tests {
                 let saved = EnvFile::parse(&env.render()).unwrap();
                 let tasks = parse_tasks(route.mode, &saved).unwrap();
                 assert_eq!(serde_json::to_value(tasks).unwrap(), payload);
-                assert_eq!(route.period(&saved).unwrap(), period);
+                assert_eq!(Route::classify(&saved).unwrap().period, period);
             }
             env.set(
                 "TASKS_CONFIG",
@@ -695,25 +812,216 @@ mod tests {
         }
     }
 
-    #[test]
-    fn legacy_directory_only_defaults_once() {
-        for (directory, period) in [
-            (Directory::Weekly, Period::Week),
-            (Directory::Monthly, Period::Month),
-        ] {
-            let route = Route {
-                mode: Mode::Daily,
-                directory,
-            };
-            let mut env = EnvFile::parse("TIME_TYPE=日").unwrap();
-            assert_eq!(route.period(&env).unwrap(), period);
-            route.configure(Period::Last7, &mut env);
-            assert_eq!(route.period(&env).unwrap(), Period::Last7);
-            env.set("RUN_MODE", "backfill");
-            assert!(route.period(&env).is_err());
-        }
+    fn fixture(parent: &Path, id: &str, content: &str) {
+        let dir = parent.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".env"), content).unwrap();
     }
 
+    #[test]
+    fn two_trees_classify_once_and_exclude_invalid_or_unrelated_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path();
+        for mode in Mode::ALL {
+            for period in Period::ALL {
+                let root = if mode == Mode::Daily {
+                    "backfill"
+                } else {
+                    "dailyfill"
+                };
+                fixture(
+                    parent,
+                    &format!("{root}/group/{}/same", period.label()),
+                    &format!(
+                        "RUN_MODE = ' {} ' # mode\nTIME_TYPE = \" {} \"\n",
+                        mode.folder(),
+                        period.label()
+                    ),
+                );
+            }
+        }
+        for id in [
+            "dailyfill_by_week/x",
+            "backfill_by_month/x",
+            "other/x",
+            "_release/x",
+            "dailyfill/_RELEASE/x",
+            "dailyfill/.cache/x",
+            "dailyfill/temp/x",
+            "backfill/_tmp/x",
+            "backfill/group.tmp/x",
+            "dailyfill",
+        ] {
+            fixture(parent, id, "TIME_TYPE=日");
+        }
+        fixture(
+            parent,
+            "dailyfill/dailyfill_by_week/same",
+            "TIME_TYPE='日'\nDAILY_TASKS='[{\"card_id\":9}]'\nTARGET_DATE_OFFSET_DAYS=1",
+        );
+        fixture(parent, "backfill/missing", "DAILY_TASKS=[]");
+        for (id, env) in [
+            ("bad", "RUN_MODE=wrong"),
+            ("empty", "RUN_MODE="),
+            ("missing", "RUN_MODE=backfill"),
+            ("badperiod", "TIME_TYPE=年"),
+        ] {
+            fixture(parent, &format!("dailyfill/{id}"), env);
+        }
+        let mut catalog = Catalog::default();
+        catalog.refresh(parent);
+        assert_eq!(catalog.issues.len(), 4);
+        assert_eq!(catalog.entries.len(), 12);
+        let daily = Route {
+            mode: Mode::Daily,
+            period: Period::Day,
+        };
+        let mut keys = BTreeSet::new();
+        for mode in Mode::ALL {
+            for period in Period::ALL {
+                let route = Route { mode, period };
+                let names = catalog.names(route);
+                assert_eq!(names.len(), if route == daily { 3 } else { 1 });
+                for name in names {
+                    assert!(keys.insert(name));
+                }
+            }
+        }
+        assert_eq!(catalog.route_for("backfill/missing"), Some(daily));
+        assert_eq!(
+            catalog.route_for("dailyfill/dailyfill_by_week/same"),
+            Some(daily)
+        );
+        fixture(parent, "dailyfill/new", "TIME_TYPE=周");
+        assert!(catalog.route_for("dailyfill/new").is_none());
+        catalog.refresh(parent);
+        assert_eq!(
+            catalog.route_for("dailyfill/new").unwrap().period,
+            Period::Week
+        );
+    }
+
+    #[test]
+    fn saved_routes_keep_physical_paths_and_refresh_handles_moves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path();
+        for mode in Mode::ALL {
+            let folder = mode.folder();
+            fs::create_dir_all(parent.join(folder).join("_release")).unwrap();
+            fs::write(
+                parent.join(format!("{folder}/_release/{folder}_launcher_config.json")),
+                r#"{"customers":[{"name":"template-only"},{"name":"same","bite_id":"not-for-both"}]}"#,
+            )
+            .unwrap();
+        }
+        fs::create_dir(parent.join("_release")).unwrap();
+        fs::write(parent.join("_release/collector.exe"), b"fixture").unwrap();
+        let id = "backfill/group/same";
+        fixture(parent, id, "TIME_TYPE=日\nEXTRA=original");
+        fixture(parent, "dailyfill/group/same", "TIME_TYPE=日\nEXTRA=second");
+        let catalog = Rc::new(RefCell::new(Catalog::default()));
+        catalog.borrow_mut().refresh(parent);
+        let day = Route {
+            mode: Mode::Daily,
+            period: Period::Day,
+        };
+        let mut dep = day.load(parent, catalog.clone()).unwrap();
+        assert_eq!(dep.names().len(), 2);
+        dep.remember("dailyfill/group/same");
+        catalog.borrow_mut().refresh(parent);
+        assert_eq!(dep.selection(), "dailyfill/group/same");
+        let (mut env, _) = dep.load_customer(id).unwrap();
+        assert_eq!(env.get("EXTRA"), Some("original"));
+        assert_eq!(env.get("BITE_ID"), Some(""));
+        let week = Route {
+            period: Period::Week,
+            ..day
+        };
+        week.configure(&mut env);
+        dep.save(id, &env, false).unwrap();
+        assert_eq!(dep.names(), [id]);
+        assert_eq!(dep.selection(), id);
+        assert_eq!(catalog.borrow().names(day), ["dailyfill/group/same"]);
+        assert_eq!(
+            fs::read(parent.join(id).join("collector.exe")).unwrap(),
+            b"fixture"
+        );
+        assert_eq!(
+            fs::read_to_string(parent.join("dailyfill/group/same/.env")).unwrap(),
+            "TIME_TYPE=日\nEXTRA=second"
+        );
+        let history = Route {
+            mode: Mode::Backfill,
+            period: Period::Last7,
+        };
+        let mut target = history.load(parent, catalog.clone()).unwrap();
+        assert!(target.names().is_empty());
+        assert_eq!(target.selection(), "");
+        history.configure(&mut env);
+        target.save(id, &env, false).unwrap();
+        assert!(dep.names().is_empty());
+        assert_eq!(target.names(), [id]);
+        let moved = "dailyfill/dailyfill_by_month/same";
+        fs::create_dir(parent.join("dailyfill/dailyfill_by_month")).unwrap();
+        fs::rename(parent.join(id), parent.join(moved)).unwrap();
+        assert!(target.save(id, &env, false).is_err());
+        assert!(!parent.join(id).exists());
+        catalog.borrow_mut().refresh(parent);
+        assert_eq!(target.names(), [moved]);
+        assert_eq!(target.selection(), moved);
+        assert_eq!(target.new_customer("same").unwrap(), "backfill/same");
+        assert!(target.new_customer("../bad").is_err());
+        assert!(target.new_customer("tmp").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_followed_on_scan_or_save() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path();
+        fixture(parent, "other/external", "TIME_TYPE=日");
+        fixture(parent, "dailyfill/client", "TIME_TYPE=日");
+        fs::create_dir_all(parent.join("dailyfill/_release")).unwrap();
+        fs::write(
+            parent.join("dailyfill/_release/dailyfill_launcher_config.json"),
+            "{}",
+        )
+        .unwrap();
+        symlink(parent.join("other"), parent.join("backfill")).unwrap();
+        symlink(parent.join("other"), parent.join("dailyfill/alias")).unwrap();
+        symlink(parent.join("dailyfill"), parent.join("dailyfill/loop")).unwrap();
+        fs::create_dir(parent.join("dailyfill/linked")).unwrap();
+        symlink(
+            parent.join("other/external/.env"),
+            parent.join("dailyfill/linked/.env"),
+        )
+        .unwrap();
+        let catalog = Rc::new(RefCell::new(Catalog::default()));
+        catalog.borrow_mut().refresh(parent);
+        let day = Route {
+            mode: Mode::Daily,
+            period: Period::Day,
+        };
+        let mut dep = day.load(parent, catalog).unwrap();
+        assert_eq!(dep.names(), ["dailyfill/client"]);
+        let (env, _) = dep.load_customer("dailyfill/client").unwrap();
+        fs::rename(
+            parent.join("dailyfill/client"),
+            parent.join("dailyfill/old"),
+        )
+        .unwrap();
+        symlink(
+            parent.join("other/external"),
+            parent.join("dailyfill/client"),
+        )
+        .unwrap();
+        assert!(dep.save("dailyfill/client", &env, false).is_err());
+        assert_eq!(
+            fs::read_to_string(parent.join("other/external/.env")).unwrap(),
+            "TIME_TYPE=日"
+        );
+    }
     #[test]
     fn missing_release_does_not_overwrite_existing_config_on_start() {
         let parent = tempfile::tempdir().unwrap();
@@ -724,12 +1032,14 @@ mod tests {
         fs::write(root.join("demo/.env"), "CUSTOM=original").unwrap();
         let route = Route {
             mode: Mode::Daily,
-            directory: Directory::Main,
+            period: Period::Last30,
         };
-        let deployment = route.load(parent.path()).unwrap();
+        let catalog = Rc::new(RefCell::new(Catalog::default()));
+        catalog.borrow_mut().refresh(parent.path());
+        let mut deployment = route.load(parent.path(), catalog).unwrap();
         let mut env = EnvFile::default();
-        route.configure(Period::Last30, &mut env);
-        assert!(deployment.save("demo", &env, true).is_err());
+        route.configure(&mut env);
+        assert!(deployment.save("dailyfill/demo", &env, true).is_err());
         assert_eq!(
             fs::read_to_string(root.join("demo/.env")).unwrap(),
             "CUSTOM=original"
@@ -748,17 +1058,17 @@ mod tests {
         )
         .unwrap();
         fs::write(release.join("collector.exe"), "fixture").unwrap();
-        let deployment = Route {
+        let mut deployment = Route {
             mode: Mode::Backfill,
-            directory: Directory::Main,
+            period: Period::Day,
         }
-        .load(parent.path())
+        .load(parent.path(), Default::default())
         .unwrap();
         let mut env = EnvFile::default();
-        deployment.route.configure(Period::Day, &mut env);
+        deployment.route.configure(&mut env);
         env.set("CUSTOMER_NAME", "fixture");
 
-        let outcome = deployment.save("fixture", &env, true).unwrap();
+        let outcome = deployment.save("backfill/fixture", &env, true).unwrap();
 
         assert!(matches!(outcome, SaveOutcome::StartFailed(_)));
         assert_eq!(

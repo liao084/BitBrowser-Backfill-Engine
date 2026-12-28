@@ -1,6 +1,6 @@
 use crate::date_field::DateField;
 use crate::deployment::{
-    Deployment, Directory, Mode, Period, Route, SaveOutcome, Task, parse_tasks, task_key,
+    Catalog, Deployment, Mode, Period, Route, SaveOutcome, Task, leaf, parse_tasks, task_key,
 };
 use crate::env_file::EnvFile;
 use crate::platforms::PlatformSettings;
@@ -26,12 +26,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use std::{collections::HashMap, ops::RangeInclusive, path::PathBuf, time::Duration};
+use std::{cell::RefCell, ops::RangeInclusive, path::PathBuf, rc::Rc, time::Duration};
 
 pub struct Launcher {
     parent: PathBuf,
     route: Route,
-    views: HashMap<Route, Entity<RouteView>>,
+    catalog: Rc<RefCell<Catalog>>,
+    view: Option<Entity<RouteView>>,
+    observation: Option<Subscription>,
     notice: Entity<HeaderNotice>,
     error: Option<String>,
 }
@@ -40,12 +42,16 @@ impl Launcher {
     pub fn new(parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let route = Route {
             mode: Mode::Daily,
-            directory: Directory::Main,
+            period: Period::Day,
         };
+        let mut catalog = Catalog::default();
+        catalog.refresh(&parent);
         let mut view = Self {
             parent,
             route,
-            views: HashMap::new(),
+            catalog: Rc::new(RefCell::new(catalog)),
+            view: None,
+            observation: None,
             notice: cx.new(|_| HeaderNotice::default()),
             error: None,
         };
@@ -57,16 +63,65 @@ impl Launcher {
         self.notice.update(cx, HeaderNotice::clear);
         self.route = route;
         self.error = None;
-        if !self.views.contains_key(&route) {
-            match route.load(&self.parent) {
-                Ok(deployment) => {
-                    let view =
-                        cx.new(|cx| RouteView::new(deployment, self.notice.clone(), window, cx));
-                    self.views.insert(route, view);
-                }
-                Err(err) => self.error = Some(err),
+        self.view = None;
+        self.observation = None;
+        match route.load(&self.parent, self.catalog.clone()) {
+            Ok(deployment) => {
+                let view = cx.new(|cx| {
+                    let mut view = RouteView::new(deployment, self.notice.clone(), window, cx);
+                    view.open(view.deployment.selection(), window, cx);
+                    view
+                });
+                self.observation = Some(cx.observe(&view, |this, child, cx| {
+                    let route = child.read(cx).deployment.route;
+                    if this.route != route {
+                        this.route = route;
+                        cx.notify();
+                    }
+                }));
+                self.view = Some(view);
             }
+            Err(err) => self.error = Some(err),
         }
+        cx.notify();
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self
+            .view
+            .as_ref()
+            .map(|v| v.read(cx).active.clone())
+            .unwrap_or_default();
+        self.catalog.borrow_mut().refresh(&self.parent);
+        let route = self
+            .catalog
+            .borrow()
+            .route_for(&active)
+            .unwrap_or(self.route);
+        self.catalog.borrow_mut().remember(route, &active);
+        self.select_route(route, window, cx);
+    }
+
+    fn show_issues(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.catalog.borrow().issues.join("\n");
+        let details = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .default_value(message)
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("未归类的配置 · 修正后刷新客户")
+                .w(px(620.))
+                .centered()
+                .child(
+                    Textarea::new(&details)
+                        .readonly(true)
+                        .aria_label("配置问题")
+                        .h(px(220.)),
+                )
+        });
+
         cx.notify();
     }
 }
@@ -79,46 +134,17 @@ impl Render for Launcher {
             .p_1()
             .rounded_lg()
             .bg(theme.muted)
-            .children(Mode::ALL.map(|mode| {
-                let route = Route {
-                    mode,
-                    directory: Directory::Main,
-                };
-                nav_button(mode.label(), self.route.mode == mode).on_click(
-                    cx.listener(move |view, _, window, cx| view.select_route(route, window, cx)),
-                )
+            .children(Mode::ALL.into_iter().map(|mode| {
+                let route = Route { mode, ..self.route };
+                nav_button(mode.label(), self.route.mode == mode).on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        if view.route.mode != mode {
+                            view.select_route(route, window, cx);
+                        }
+                    },
+                ))
             }));
-        let has_legacy = [Directory::Weekly, Directory::Monthly]
-            .into_iter()
-            .any(|directory| {
-                Route {
-                    directory,
-                    ..self.route
-                }
-                .root(&self.parent)
-                .is_dir()
-            });
-        let directories =
-            h_flex().gap_1().children(
-                [
-                    (Directory::Main, "主目录"),
-                    (Directory::Weekly, "原周目录"),
-                    (Directory::Monthly, "原月目录"),
-                ]
-                .into_iter()
-                .filter_map(|(directory, label)| {
-                    let route = Route {
-                        directory,
-                        ..self.route
-                    };
-                    (directory == Directory::Main || route.root(&self.parent).is_dir()).then(|| {
-                        nav_button(label, self.route == route).on_click(cx.listener(
-                            move |view, _, window, cx| view.select_route(route, window, cx),
-                        ))
-                    })
-                }),
-            );
-        let route = self.route;
+        let issues = self.catalog.borrow().issues.len();
         v_flex()
             .size_full()
             .bg(theme.background)
@@ -154,13 +180,31 @@ impl Render for Launcher {
                         h_flex()
                             .flex_shrink_0()
                             .gap_3()
-                            .when(has_legacy, |bar| bar.child(directories))
+                            .when(issues > 0, |bar| {
+                                bar.child(
+                                    Button::new("issues")
+                                        .small()
+                                        .outline()
+                                        .label(format!("配置问题 {issues}"))
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.show_issues(window, cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("refresh")
+                                    .small()
+                                    .ghost()
+                                    .label("刷新客户")
+                                    .tooltip("重新扫描两棵目录树，请先保存修改")
+                                    .on_click(
+                                        cx.listener(|view, _, window, cx| view.refresh(window, cx)),
+                                    ),
+                            )
                             .child(modes),
                     ),
             )
-            .when_some(self.views.get(&route).cloned(), |this, view| {
-                this.child(view)
-            })
+            .when_some(self.view.clone(), |this, view| this.child(view))
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     v_flex()
@@ -173,9 +217,9 @@ impl Render for Launcher {
                                 .text_color(theme.muted_foreground)
                                 .child(error),
                         )
-                        .child(Button::new("retry").label("重新加载").on_click(cx.listener(
-                            move |view, _, window, cx| view.select_route(route, window, cx),
-                        ))),
+                        .child(Button::new("retry").label("重新加载").on_click(
+                            cx.listener(move |view, _, window, cx| view.refresh(window, cx)),
+                        )),
                 )
             })
     }
@@ -525,6 +569,7 @@ impl RouteView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mode = deployment.route.mode;
+        let mode_period = deployment.route.period;
         let fields: Vec<Field> = COMMON_FIELDS
             .iter()
             .chain(if mode == Mode::Daily {
@@ -585,9 +630,9 @@ impl RouteView {
                 );
             }
         }
-        let mut view = Self {
+        Self {
             deployment,
-            period: Period::Day,
+            period: mode_period,
             failed: false,
             notice,
             active: String::new(),
@@ -613,15 +658,14 @@ impl RouteView {
             dirty: false,
             message: String::new(),
             _subscriptions: subscriptions,
-        };
-        let first = view.deployment.names.first().cloned().unwrap_or_default();
-        view.open(first, window, cx);
-        view
+        }
     }
 
     fn open(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.notice.update(cx, HeaderNotice::clear);
         self.active = name;
+        self.deployment.remember(&self.active);
+        self.period = self.deployment.route.period;
         self.sync_customer_picker(window, cx);
         self.show_new_customer = false;
         self.customer_name_error = None;
@@ -641,7 +685,7 @@ impl RouteView {
                     self.deployment.platforms(),
                     &env,
                 )?;
-                Ok((self.deployment.route.period(&env)?, env, tasks, platforms))
+                Ok((self.deployment.route.period, env, tasks, platforms))
             });
         match loaded {
             Ok((period, env, tasks, platforms)) => {
@@ -650,7 +694,11 @@ impl RouteView {
                 self.tasks = tasks;
                 self.platforms = platforms;
                 self.message = if self.active.is_empty() {
-                    "选择客户或新建配置".to_owned()
+                    format!(
+                        "{} · {} 暂无客户，可新建客户或刷新",
+                        self.deployment.route.mode.label(),
+                        self.period.label()
+                    )
                 } else {
                     format!("已载入 · {}", self.active)
                 };
@@ -670,9 +718,9 @@ impl RouteView {
 
     fn create_customer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.customer.read(cx).value().trim().to_owned();
-        match self.deployment.validate_new_customer(&name) {
-            Ok(()) => {
-                self.open(name, window, cx);
+        match self.deployment.new_customer(&name) {
+            Ok(id) => {
+                self.open(id, window, cx);
                 if !self.load_failed {
                     self.message = format!("新客户待保存 · {}", self.active);
                 }
@@ -686,10 +734,10 @@ impl RouteView {
         let active = SharedString::from(self.active.clone());
         let names: Vec<_> = self
             .deployment
-            .names
-            .iter()
+            .names()
+            .into_iter()
             .map(|name| CustomerOption {
-                name: SharedString::from(name.clone()),
+                name: SharedString::from(name),
                 // GPUI renders the highlighted item's display title while the menu is open.
                 active_name: active.clone(),
             })
@@ -732,18 +780,9 @@ impl RouteView {
     }
 
     fn select_period(&mut self, period: Period, window: &mut Window, cx: &mut Context<Self>) {
-        self.notice.update(cx, HeaderNotice::clear);
-        if self.period != period {
-            if self.deployment.route.mode == Mode::Backfill
-                && self.selected.is_none()
-                && self.date_range(cx).ok() == Some(self.period.complete_range())
-            {
-                self.set_dates(period.complete_range(), window, cx);
-            }
-            self.period = period;
-            self.failed = false;
-            self.message = format!("{} · {} · 待保存", self.active, period.label());
-            cx.notify();
+        if self.deployment.route.period != period {
+            self.deployment.route.period = period;
+            self.open(self.deployment.selection(), window, cx);
         }
     }
 
@@ -972,8 +1011,14 @@ impl RouteView {
                 &self.report.read(cx).time().format("%H:%M").to_string(),
             );
         }
-        route.configure(self.period, &mut env);
-        env.set("CUSTOMER_NAME", &self.active);
+        Route {
+            period: self.period,
+            ..route
+        }
+        .configure(&mut env);
+        if env.get("CUSTOMER_NAME").is_none_or(str::is_empty) {
+            env.set("CUSTOMER_NAME", leaf(&self.active));
+        }
         if self.dirty || env.get(task_key(route.mode)).is_none() {
             let json = serde_json::to_string_pretty(&self.tasks).map_err(|err| err.to_string())?;
             env.set(task_key(route.mode), &json);
@@ -1119,25 +1164,49 @@ impl RouteView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let env = EnvFile::parse(text)?;
-        let period = self.deployment.route.period(&env)?;
-        let mode = self.deployment.route.mode;
+        let mut env = EnvFile::parse(text)?;
+        let route = Route::classify(&env)?;
+        let mode = route.mode;
         let tasks = parse_tasks(mode, &env)?;
-        let platforms = PlatformSettings::read(mode, self.deployment.platforms(), &env)?;
-        self.period = period;
+        let deployment = route.load(self.deployment.parent(), self.deployment.catalog.clone())?;
+        let platforms = PlatformSettings::read(mode, deployment.platforms(), &env)?;
+        let mode_changed = mode != self.deployment.route.mode;
+        if mode_changed {
+            let active = if self
+                .deployment
+                .catalog
+                .borrow()
+                .route_for(&self.active)
+                .is_some()
+            {
+                self.active.clone()
+            } else {
+                deployment.new_customer(leaf(&self.active))?
+            };
+            let mut next = Self::new(deployment, self.notice.clone(), window, cx);
+            next.active = active;
+            next.sync_customer_picker(window, cx);
+            *self = next;
+        }
+        route.configure(&mut env);
+        self.period = route.period;
         self.failed = false;
         self.env = env;
         self.platforms = platforms;
         self.dirty = false;
         self.sync_settings(window, cx);
-        if self.tasks != tasks {
+        if mode_changed || self.tasks != tasks {
             self.tasks = tasks;
             self.selected = None;
             self.deleted = None;
             self.reset_task_editor(window, cx);
         }
         self.notice.update(cx, HeaderNotice::clear);
-        self.message = "已应用 .env 修改 · 待保存".to_owned();
+        self.message = format!(
+            "已应用 .env 修改 · {} · {} · 待保存",
+            mode.label(),
+            self.period.label()
+        );
         cx.notify();
         Ok(())
     }
@@ -1150,7 +1219,7 @@ impl RouteView {
             self.platforms
                 .mark_saved(&self.custom_markers.read(cx).value());
             self.dirty = false;
-            self.remember_customer(window, cx);
+            self.sync_customer_picker(window, cx);
             Ok(outcome)
         });
         let (label, error, detail) = match result {
@@ -1161,13 +1230,6 @@ impl RouteView {
             Err(detail) => ("保存失败", true, detail),
         };
         self.show_result(label, error, detail, cx);
-    }
-
-    fn remember_customer(&mut self, window: &mut Window, cx: &mut App) {
-        if let Err(index) = self.deployment.names.binary_search(&self.active) {
-            self.deployment.names.insert(index, self.active.clone());
-            self.sync_customer_picker(window, cx);
-        }
     }
 
     fn show_result(
@@ -1256,7 +1318,7 @@ impl RouteView {
         let theme = cx.theme();
         let can_create = !self.customer.read(cx).value().trim().is_empty();
         let title = if self.active.is_empty() {
-            "选择现有客户"
+            "此分类暂无客户，可新建"
         } else {
             &self.active
         };

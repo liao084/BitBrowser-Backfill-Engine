@@ -5,7 +5,7 @@
 设计目标：简单、直观、少抽象。
 
 它只做三件事：
-1. 递归扫描 dailyfill 下每个客户目录里的 .env；
+1. 在两棵部署目录树中发现日常客户的 .env；
 2. 到达客户 .env 中的 REPORT_READY_TIME 后，读取 jsonl/log 计算进度；
 3. 定时发送一条飞书汇总消息。
 """
@@ -16,16 +16,20 @@ import argparse
 import json
 import logging
 import math
+import os
+import stat
 import sys
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
 import requests
 from dotenv import dotenv_values
 
-from collection_dates import daily_target
+from collection_dates import TIME_TYPES, daily_target
 
 
 RUNTIME_DIR = (
@@ -59,10 +63,19 @@ def setup_logging(log_dir: Path) -> None:
 
 
 def read_env(path: Path) -> dict[str, str]:
+    text = path.read_text(encoding="utf-8-sig")
+    values = dotenv_values(stream=StringIO(text), interpolate=False)
+    # Match the collector's literal route keys while keeping interpolation
+    # for task fields and notification settings used by existing deployments.
+    if "${" in text:
+        expanded = dotenv_values(stream=StringIO(text))
+        values.update(
+            (k, v) for k, v in expanded.items() if k not in ("RUN_MODE", "TIME_TYPE")
+        )
     return {
-        key: value
-        for key, value in dotenv_values(path, encoding="utf-8-sig").items()
-        if key and value is not None
+        key: value or ""
+        for key, value in values.items()
+        if key and (value is not None or key == "RUN_MODE")
     }
 
 
@@ -189,8 +202,13 @@ def inspect_client(env_path: Path, config: dict[str, Any]) -> dict[str, Any] | N
     """巡检一个客户目录；未到 REPORT_READY_TIME 时返回 None。"""
     client_dir = env_path.parent
     client_env = read_env(env_path)
-    if client_env.get("RUN_MODE", "").strip() == "backfill":
+    mode = client_env.get("RUN_MODE", "dailyfill").strip()
+    if mode == "backfill":
         return None
+    if mode != "dailyfill":
+        raise ValueError("RUN_MODE 仅支持 dailyfill 或 backfill")
+    if (client_env.get("TIME_TYPE", "").strip() or "日") not in TIME_TYPES:
+        raise ValueError("TIME_TYPE 应为日、周、月、近7天或近30天")
     customer_name = client_env.get("CUSTOMER_NAME", "").strip() or client_dir.name
 
     ready_time = client_env.get("REPORT_READY_TIME", "").strip()
@@ -590,19 +608,68 @@ def send_feishu(card: dict[str, Any], webhook_url: str) -> None:
         raise RuntimeError(f"飞书通知返回异常: {result}")
 
 
+def _plain(path: Path, *, directory: bool) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    return (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode)
+
+
+def client_files(root: Path, *, single_tree: bool = False) -> list[Path]:
+    """只遍历部署目录下的两个根。显式指定单根时不扩大其范围。"""
+    if not _plain(root, directory=True):
+        return []
+    modes = ("dailyfill", "backfill")
+    roots = (
+        [root]
+        if single_tree and root.name.lower() in modes
+        else [root / name for name in modes]
+    )
+    files = []
+    for tree in roots:
+        if not _plain(tree, directory=True):
+            continue
+        for directory, children, names in os.walk(tree, followlinks=False):
+            folder = Path(directory)
+            children[:] = [
+                name
+                for name in children
+                if name.lower()
+                not in {"_release", "tmp", "temp", "_tmp", "_temp", "__pycache__"}
+                and not name.startswith((".", "~"))
+                and not name.lower().endswith(".tmp")
+                and _plain(folder / name, directory=True)
+            ]
+            env = folder / ".env"
+            if folder != tree and ".env" in names and _plain(env, directory=False):
+                files.append(env)
+    return sorted(files)
+
+
 def run_once(config: dict[str, Any]) -> None:
     run_started_at = time.perf_counter()
 
     discovery_started_at = time.perf_counter()
-    env_files = sorted(config["clients_root"].rglob(".env"))
+    env_files = client_files(
+        config["clients_root"], single_tree=config.get("single_tree", False)
+    )
     discovery_elapsed = time.perf_counter() - discovery_started_at
 
     inspection_started_at = time.perf_counter()
-    items = [
-        item
+    customers = [
+        (env_path.parent, item)
         for env_path in env_files
         if (item := inspect_client_safe(env_path, config)) is not None
     ]
+    labels = Counter(item["customer"] for _, item in customers)
+    items = []
+    for folder, item in customers:
+        if labels[item["customer"]] > 1:
+            item["customer"] = str(folder.relative_to(config["clients_root"]))
+        items.append(item)
     inspection_elapsed = time.perf_counter() - inspection_started_at
     traversal_elapsed = time.perf_counter() - discovery_started_at
     logger.info(
@@ -678,13 +745,17 @@ def run_forever(config: dict[str, Any]) -> None:
 def load_config(path: Path) -> dict[str, Any]:
     raw = read_env(path)
     base_dir = path.resolve().parent
-    clients_root = Path(raw.get("CLIENTS_ROOT", "").strip() or base_dir)
-    if not clients_root.is_absolute():
-        clients_root = base_dir / clients_root
+    root_setting = raw.get("CLIENTS_ROOT", "").strip()
+    if not root_setting and base_dir.name.lower() in ("dailyfill", "backfill"):
+        clients_root = base_dir.parent
+    else:
+        clients_root = base_dir / root_setting
 
     return {
         "config_dir": base_dir,
-        "clients_root": clients_root.resolve(),
+        "clients_root": Path(os.path.abspath(clients_root)),
+        "single_tree": bool(root_setting)
+        and clients_root.name.lower() in ("dailyfill", "backfill"),
         "webhook_url": raw.get("FEISHU_WEBHOOK_URL", "").strip(),
         "title": raw.get("NOTIFY_TITLE", "Daily RPA 巡检").strip() or "Daily RPA 巡检",
         "start_time": parse_time(raw.get("NOTIFY_START_TIME", "09:00")),

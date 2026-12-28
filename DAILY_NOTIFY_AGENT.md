@@ -28,8 +28,7 @@ dailyfill/
       daily_run.log
 ```
 
-通知器会递归扫描 `dailyfill` 下所有名为 `.env` 的文件。每个 `.env` 所在目录就是一个客户任务目录。
-通知器按当前采集日、`TIME_TYPE` 和 `DAILY_TASKS` 还原预期任务。日维度使用与引擎一致的指定日期和偏移优先级。周、月、近7天、近30天使用相同的自然周期和账本 ID。明确标记 `RUN_MODE=backfill` 的客户会跳过。旧周、月目录如需通知，请核对通知器配置的扫描根目录是否覆盖它们。
+通知器在部署目录的 `dailyfill/` 和 `backfill/` 下递归发现客户，跳过 `_release`、临时目录、符号链接及目录联接。仅巡检日常客户，缺少 `RUN_MODE` 时按日常处理，非法模式列为配置异常。显式 `backfill` 跳过。客户同名时显示相对路径。按 `TIME_TYPE`、`DAILY_TASKS` 和采集日还原任务，与日常引擎使用相同的日期和账本 ID 规则。
 
 ## 客户 .env 需要增加的字段
 
@@ -63,7 +62,7 @@ NOTIFY_INTERVAL_MINUTES=30
 STALE_LOG_MINUTES=20
 ```
 
-`CLIENTS_ROOT` 留空时，默认读取 `notify_agent.env` 所在目录。也就是说，如果通知器 exe 和 `notify_agent.env` 都放在 `dailyfill` 根目录，`CLIENTS_ROOT` 可以不用填。
+默认可将通知器与 `notify_agent.env` 放在部署根目录或两棵树的根目录，留空时扫描两棵树。显式指定 `CLIENTS_ROOT` 为部署根可覆盖两棵树，指定为 `dailyfill` 或 `backfill` 则仅扫描该树。相对路径以通知器配置所在目录为准。
 
 `NOTIFY_TITLE` 可以直接带机器名，例如：
 

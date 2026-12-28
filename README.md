@@ -4,14 +4,14 @@
 
 ## 运行
 
-Windows 客户目录中放置 `collector.exe` 和 `.env`。可通过 [Launcher GPUI](launcher-gpui/README.md) 保存并启动，或直接双击采集器。源码入口为 `collector.py`，运行时不接收模式或日期参数。旧部署先核对并保存以下两个字段，再切换到新版。
+Windows 客户目录中放置 `collector.exe` 和 `.env`。可通过 [Launcher GPUI](launcher-gpui/README.md) 保存并启动，或直接双击采集器。源码入口为 `collector.py`，运行时不接收模式或日期参数。新配置请显式填写以下字段。
 
 ```dotenv
 RUN_MODE=dailyfill
 TIME_TYPE=近30天
 ```
 
-`RUN_MODE` 必填。按模式参考 `dailyfill.env.example` 或 `backfill.env.example` 补齐原有业务字段。`TIME_TYPE` 控制页面选项，日常缺省为日，历史必填。选项无法唯一定位的页面不会领取任务。
+缺少 `RUN_MODE` 时默认 `dailyfill`，空值或非法值报错。历史补采请显式填写 `RUN_MODE=backfill`。启动器仅在 `dailyfill/` 和 `backfill/` 内按 `.env` 归类，文件夹名不覆盖配置。按模式参考 `dailyfill.env.example` 或 `backfill.env.example` 补齐原有业务字段。`TIME_TYPE` 控制页面选项，日常缺省为日，历史必填。选项无法唯一定位的页面不会领取任务。
 
 | TIME_TYPE | dailyfill（日常） | backfill（历史） |
 | --- | --- | --- |

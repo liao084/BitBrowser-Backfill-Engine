@@ -24,7 +24,7 @@ Daily-mode 使用以下字段：
 
 | 字段 | 含义 |
 | --- | --- |
-| `RUN_MODE` | 必填，日常使用 `dailyfill` |
+| `RUN_MODE` | 旧配置缺少该字段时默认 `dailyfill`，新配置显式写入 |
 | `BITE_ID` | 比特浏览器 ID |
 | `GC_PAGE_URL_MARKERS` | 需要由业务页面 GC 监控的 URL 片段数组 |
 | `WORKER_HEARTBEAT_SILENCE_SECONDS` | Worker 等待业务完成信号的静默阈值；默认 120 秒 |
